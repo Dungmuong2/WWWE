@@ -16450,10 +16450,10 @@ function Library:CreateWindow(WindowInfo)
                 if Zones.Header == "Top" then
                     TopDividerLine.Visible = true
                     HeaderEdgeLine.Visible = false
-                    ApplyInstant(TopDividerLine, Info, {
-                        Position = UDim2.fromOffset(0, HeaderRect[2] + HeaderRect[4]),
-                        Size = UDim2.new(W, 0, 0, 1),
-                    })
+                   ApplyInstant(TopDividerLine, Info, {
+    Position = UDim2.fromOffset(0, HeaderRect[2] + HeaderRect[4]),
+    Size = UDim2.fromOffset(W, 1),
+})
                 elseif Zones.Header == "Left" or Zones.Header == "Right" then
                     TopDividerLine.Visible = false
                     HeaderEdgeLine.Visible = true
