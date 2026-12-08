@@ -420,6 +420,7 @@ local Templates = {
         LayoutDragThreshold = 6,
         LayoutAnimationTime = 0.35,
         LayoutOutGap = 6,
+        LayoutHeaderWidth = 220,
 
         --// Snapping \\--
         MinSidebarWidth = 128,
@@ -11807,6 +11808,7 @@ function Library:CreateWindow(WindowInfo)
     local LastExpandedWidth = InitialLeftWidth
     local RefreshWindowTitleSize
     local ApplyTitleSize
+    local TopLine
     local SidebarWidth = InitialLeftWidth
     local SidebarGrabber
     local TitleNaturalWidth = 0
@@ -12068,7 +12070,7 @@ function Library:CreateWindow(WindowInfo)
             })
         )
         Library:AddOutline(MainFrame)
-        Library:MakeLine(MainFrame, {
+        TopLine = Library:MakeLine(MainFrame, {
             Position = UDim2.fromOffset(0, 48),
             Size = UDim2.new(1, 0, 0, 1),
         })
@@ -12738,8 +12740,12 @@ function Library:CreateWindow(WindowInfo)
     }
     local TabsHorizontal = false
     local ToggleVisible = false
+    local InfoDescriptionWanted = false
     local TabsList = Tabs:FindFirstChildOfClass("UIListLayout")
     local HeaderList = TitleHolder:FindFirstChildOfClass("UIListLayout")
+    local RightList = RightWrapper:FindFirstChildOfClass("UIListLayout")
+    local InfoFlex = CurrentTabInfo:FindFirstChildOfClass("UIFlexItem")
+    local SearchFlex = SearchBox:FindFirstChildOfClass("UIFlexItem")
 
     local TabLabelX = TabButtonsStyle.IconSize > 0 and (TabButtonsStyle.IconSize + 12) or 30
     local CompactButtonWidth = math.max(TAB_BUTTON_HEIGHT, TabButtonsStyle.IconSize > 0 and (TabButtonsStyle.IconSize + 16) or 0)
@@ -13070,15 +13076,137 @@ function Library:CreateWindow(WindowInfo)
         Parent = Hint,
     })
 
-    local function StyleBlock(Name, Inside, Time)
-        local Block = Blocks[Name]
-        local Radius = Inside and 0 or Library.CornerRadius
+    local function SetCorners(Corner, TL, TR, BL, BR, Time)
+        Put(Corner, {
+            TopLeftRadius = UDim.new(0, TL),
+            TopRightRadius = UDim.new(0, TR),
+            BottomLeftRadius = UDim.new(0, BL),
+            BottomRightRadius = UDim.new(0, BR),
+        }, Time)
+    end
 
-        Put(Block.Holder, { BackgroundTransparency = Inside and Block.InsideTransparency or 0 }, Time)
-        Put(Block.Outline, { Transparency = Inside and 1 or 0 }, Time)
-        Put(Block.Shadow, { Transparency = Inside and 1 or 0 }, Time)
-        Put(Block.Corner, { CornerRadius = UDim.new(0, Radius) }, Time)
-        Put(Block.FadeCorner, { CornerRadius = UDim.new(0, Radius) }, Time)
+    -- Mode: "inside" (docked in the window), "group" (a section of a merged outside panel), "float" (being dragged)
+    local function StyleBlock(Name, Mode, Time, RoundTL, RoundTR)
+        local Block = Blocks[Name]
+        local Radius = Library.CornerRadius
+        local TL, TR, BL, BR = 0, 0, 0, 0
+        local Background, Stroke = 1, 1
+
+        if Mode == "inside" then
+            Background = Block.InsideTransparency
+            TL = RoundTL and Radius or 0
+            TR = RoundTR and Radius or 0
+        elseif Mode == "float" then
+            Background, Stroke = 0, 0
+            TL, TR, BL, BR = Radius, Radius, Radius, Radius
+        end
+
+        Put(Block.Holder, { BackgroundTransparency = Background }, Time)
+        Put(Block.Outline, { Transparency = Stroke }, Time)
+        Put(Block.Shadow, { Transparency = Stroke }, Time)
+        SetCorners(Block.Corner, TL, TR, BL, BR, Time)
+        SetCorners(Block.FadeCorner, TL, TR, BL, BR, Time)
+    end
+
+    --// Merged outside panels: blocks sharing one outside edge are drawn as ONE panel with divider lines \--
+    local PanelFrames = {}
+    local function CreatePanel(Side)
+        local Holder = New("Frame", {
+            BackgroundColor3 = "BackgroundColor",
+            BackgroundTransparency = 1,
+            Name = "Panel" .. Side,
+            Size = UDim2.fromOffset(10, 10),
+            Visible = false,
+            ZIndex = 4,
+            Parent = MainFrame,
+        })
+        local Corner = New("UICorner", {
+            TopLeftRadius = UDim.new(0, 0),
+            TopRightRadius = UDim.new(0, 0),
+            BottomLeftRadius = UDim.new(0, 0),
+            BottomRightRadius = UDim.new(0, 0),
+            Parent = Holder,
+        })
+        local Outline = New("UIStroke", {
+            Color = "OutlineColor",
+            Thickness = 1,
+            Transparency = 1,
+            ZIndex = 2,
+            Parent = Holder,
+        })
+        local Shadow = New("UIStroke", {
+            Color = "DarkColor",
+            Thickness = 1.5,
+            Transparency = 1,
+            ZIndex = 1,
+            Parent = Holder,
+        })
+
+        local Dividers = {}
+        for Index = 1, 2 do
+            Dividers[Index] = New("Frame", {
+                BackgroundColor3 = "OutlineColor",
+                BackgroundTransparency = 1,
+                Size = UDim2.new(1, 0, 0, 1),
+                Visible = false,
+                ZIndex = 2,
+                Parent = Holder,
+            })
+        end
+
+        PanelFrames[Side] = {
+            Side = Side,
+            Holder = Holder,
+            Corner = Corner,
+            Outline = Outline,
+            Shadow = Shadow,
+            Dividers = Dividers,
+            Present = false,
+            Token = 0,
+        }
+    end
+    for _, Side in { "Top", "Bottom", "Left", "Right" } do
+        CreatePanel(Side)
+    end
+
+    local function PanelAlpha(Panel, Alpha, Time)
+        Put(Panel.Holder, { BackgroundTransparency = Alpha }, Time)
+        Put(Panel.Outline, { Transparency = Alpha }, Time)
+        Put(Panel.Shadow, { Transparency = Alpha }, Time)
+        for _, Divider in Panel.Dividers do
+            Put(Divider, { BackgroundTransparency = Alpha }, Time)
+        end
+    end
+
+    local function SetPanelPresence(Panel, Show, Time)
+        if Panel.Present == Show then
+            return
+        end
+
+        Panel.Present = Show
+        Panel.Token += 1
+        local Token = Panel.Token
+        local Animated = Time > 0 and AnimationsOn()
+
+        if Show then
+            Panel.Holder.Visible = true
+            if Animated then
+                PanelAlpha(Panel, 1, 0)
+                PanelAlpha(Panel, 0, 0.25)
+            else
+                PanelAlpha(Panel, 0, 0)
+            end
+        elseif Animated then
+            PanelAlpha(Panel, 1, 0.15)
+            task.delay(0.17, function()
+                if Panel.Token == Token and not Library.Unloaded then
+                    Panel.Holder.Visible = false
+                end
+            end)
+        else
+            PanelAlpha(Panel, 1, 0)
+            Panel.Holder.Visible = false
+        end
     end
 
     local function SetPresence(Name, Show, Time)
@@ -13115,15 +13243,130 @@ function Library:CreateWindow(WindowInfo)
         end
     end
 
-    --// Header \\--
+    --// Header: the whole top bar (logo, title, page header, search) moves as one block \\--
     local ApplyTitleWidth = function()
         local Width = math.min(TitleNaturalWidth, LayoutState.TitleAvail or TitleNaturalWidth)
-        if LayoutState.HeaderVertical then
-            WindowTitle.Size = UDim2.fromOffset(Width, 22)
+        WindowTitle.Size = UDim2.new(0, Width, 1, 0)
+    end
+
+    local function ApplySearchSize(Vertical)
+        if Vertical then
+            SearchBox.Size = UDim2.new(1, 0, 0, 32)
+        elseif IsDefaultSearchbarSize then
+            SearchBox.Size = CurrentTabInfo.Visible and UDim2.fromScale(0.5, 1) or UDim2.fromScale(1, 1)
         else
-            WindowTitle.Size = UDim2.new(0, Width, 1, 0)
+            SearchBox.Size = WindowInfo.SearchbarSize
         end
     end
+
+    -- compact vertical header: the search box is replaced by a button that expands the panel and focuses the search
+    local HeaderSearchButton = New("TextButton", {
+        AnchorPoint = Vector2.new(0.5, 0),
+        BackgroundColor3 = "MainColor",
+        Position = UDim2.new(0.5, 0, 0, 54),
+        Size = UDim2.fromOffset(34, 32),
+        Text = "",
+        Visible = false,
+        Parent = TopBar,
+    })
+    table.insert(
+        Library.Corners,
+        New("UICorner", {
+            CornerRadius = UDim.new(0, Library.CornerRadius / 2),
+            Parent = HeaderSearchButton,
+        })
+    )
+    New("UIStroke", {
+        Color = "OutlineColor",
+        Parent = HeaderSearchButton,
+    })
+    local HeaderSearchIcon = Library:CreateIcon(Library:GetIcon("search"), {
+        AnchorPoint = Vector2.new(0.5, 0.5),
+        ImageColor3 = "FontColor",
+        ImageTransparency = 0.5,
+        Position = UDim2.fromScale(0.5, 0.5),
+        Size = UDim2.fromOffset(16, 16),
+        Parent = HeaderSearchButton,
+    })
+    HeaderSearchButton.MouseEnter:Connect(function()
+        TweenIcon(HeaderSearchIcon, { ImageTransparency = 0 })
+    end)
+    HeaderSearchButton.MouseLeave:Connect(function()
+        TweenIcon(HeaderSearchIcon, { ImageTransparency = 0.5 })
+    end)
+    HeaderSearchButton.MouseButton1Click:Connect(function()
+        Window:SetCompact(false, true)
+        task.delay(WindowInfo.LayoutAnimationTime + 0.05, function()
+            if not Library.Unloaded then
+                SearchBox:CaptureFocus()
+            end
+        end)
+    end)
+
+    local function ApplyHeaderLayout(Out, Vertical, TitleW, Time)
+        LayoutState.HeaderVertical = Vertical
+        local InfoVisible = CurrentTabInfo.Visible
+
+        CurrentTabDescription.Visible = InfoDescriptionWanted and not Vertical
+        ApplySearchSize(Vertical)
+
+        if Vertical then
+            if RightList then
+                RightList.FillDirection = Enum.FillDirection.Vertical
+                RightList.Padding = UDim.new(0, 6)
+                RightList.VerticalAlignment = Enum.VerticalAlignment.Top
+            end
+            if InfoFlex then
+                InfoFlex.FlexMode = Enum.UIFlexMode.None
+            end
+            if SearchFlex then
+                SearchFlex.FlexMode = Enum.UIFlexMode.None
+            end
+
+            CurrentTabInfo.Size = UDim2.new(1, 0, 0, 30)
+            RightWrapper.AnchorPoint = Vector2.zero
+            RightWrapper.Position = UDim2.fromOffset(8, 52)
+            RightWrapper.Size = UDim2.new(1, -16, 0, (InfoVisible and 36 or 0) + 32)
+            RightWrapper.Visible = not IsCompact
+            HeaderSearchButton.Visible = IsCompact
+
+            TitleHolder.Position = UDim2.fromOffset(0, 0)
+            Put(TitleHolder, { Size = UDim2.new(1, 0, 0, 48) }, Time)
+        else
+            if RightList then
+                RightList.FillDirection = Enum.FillDirection.Horizontal
+                RightList.Padding = UDim.new(0, 8)
+                RightList.VerticalAlignment = Enum.VerticalAlignment.Center
+            end
+            if InfoFlex then
+                InfoFlex.FlexMode = Enum.UIFlexMode.Grow
+            end
+            if SearchFlex then
+                SearchFlex.FlexMode = Enum.UIFlexMode.Shrink
+            end
+
+            CurrentTabInfo.Size = UDim2.fromScale(0.5, 1)
+            RightWrapper.AnchorPoint = Vector2.new(1, 0.5)
+            RightWrapper.Position = UDim2.new(1, -49, 0.5, 0)
+            RightWrapper.Visible = true
+            HeaderSearchButton.Visible = false
+
+            Put(RightWrapper, {
+                Size = UDim2.new(1, -(TitleW + 57 + 1) - (Out and 6 or 0), 1, -16),
+            }, Time)
+            TitleHolder.Position = UDim2.fromOffset(0, 0)
+            Put(TitleHolder, { Size = UDim2.new(0, TitleW, 1, 0) }, Time)
+        end
+    end
+
+    -- the container corners touch the window corners when the top bar has moved away
+    local ContainerCorner = New("UICorner", {
+        TopLeftRadius = UDim.new(0, 0),
+        TopRightRadius = UDim.new(0, 0),
+        BottomLeftRadius = UDim.new(0, 0),
+        BottomRightRadius = UDim.new(0, 0),
+        Parent = Container,
+    })
 
     --// Sub tabs \\--
     local function SubEntryWidth(SubTab)
@@ -13291,6 +13534,7 @@ function Library:CreateWindow(WindowInfo)
         Time = Time or 0
         local MW, MH = MainFrame.Size.X.Offset, MainFrame.Size.Y.Offset
         local EffWidth = math.clamp(SidebarWidth, 48, math.max(48, MW - WindowInfo.MinContainerWidth - 1))
+        local CompactW = WindowInfo.SidebarCompactWidth
 
         local TabsZone, HeaderZone, SubZone = Zones.Tabs, Zones.Header, Zones.SubTabs
         local TabsSide, TabsOut = ZoneSide(TabsZone), ZoneIsOut(TabsZone)
@@ -13298,10 +13542,10 @@ function Library:CreateWindow(WindowInfo)
         local HeaderSide, HeaderOut = ZoneSide(HeaderZone), ZoneIsOut(HeaderZone)
         local HeaderVert = HeaderOut and SideIsVertical(HeaderSide)
         local SubSide, SubOut = ZoneSide(SubZone), ZoneIsOut(SubZone)
-        local SubVert = SideIsVertical(SubSide)
         local ActiveTab = Library.ActiveTab
         local SubActive = ActiveTab ~= nil and ActiveTab.HasSubTabs == true
         local BarH = HBarHeight()
+        local TopH = HeaderOut and 0 or TOPBAR_HEIGHT -- the top bar is part of the header block: it leaves the window with it
 
         ToggleVisible = WindowInfo.EnableCompacting and (TabsOut or TabsHoriz)
 
@@ -13312,91 +13556,131 @@ function Library:CreateWindow(WindowInfo)
         end
         StyleCompactToggle()
 
-        --// Header size \\--
+        --// Header metrics \\--
         local IconW = WindowInfo.IconSize.X.Offset
-        local IconH = WindowInfo.IconSize.Y.Offset
         local IconPart = (WindowIcon and WindowIcon.Visible) and (IconW + 6) or 0
         local TitlePart = WindowTitle.Visible and TitleNaturalWidth or 0
+        local HeaderFitW = IsCompact and CompactW or math.max(CompactW, IconPart + TitlePart + 24)
 
-        local HeaderInsideW
-        if TabsZone == "Left" then
-            HeaderInsideW = EffWidth
-        elseif IsCompact then
-            HeaderInsideW = WindowInfo.SidebarCompactWidth
+        local HeaderTitleW
+        if not HeaderOut and TabsZone == "Left" then
+            HeaderTitleW = EffWidth
         else
-            HeaderInsideW = math.max(WindowInfo.SidebarCompactWidth, IconPart + TitlePart + 24)
+            HeaderTitleW = HeaderFitW
         end
 
-        local Sizes = {}
-        if HeaderOut then
-            if HeaderVert then
-                local W = math.max(OutVerticalWidth(), TitlePart + 24)
-                local H = IsCompact and (IconH + 24) or (IconH + 6 + 22 + 24)
-                Sizes.Header = Vector2.new(W, H)
-            else
-                local W = IsCompact and (IconW + 24) or (IconPart + TitlePart + 28)
-                Sizes.Header = Vector2.new(math.max(W, BarH), BarH)
-            end
-        end
-        if TabsOut then
-            if TabsHoriz then
-                Sizes.Tabs = Vector2.new(math.clamp(TabsContentLength(true), 90, math.max(MW, 90)), BarH)
-            else
-                Sizes.Tabs = Vector2.new(OutVerticalWidth(), math.clamp(TabsContentLength(false), 90, math.max(MH, 90)))
-            end
-        end
-        if SubOut and SubActive then
-            Sizes.SubTabs = SubOutSize(ActiveTab, SubVert)
-        end
+        local InfoVisible = CurrentTabInfo.Visible
+        local HeaderVW = IsCompact and CompactW or math.max(WindowInfo.LayoutHeaderWidth, IconPart + TitlePart + 24)
+        local HeaderVH = 48 + (IsCompact and (6 + 32 + 10) or (4 + (InfoVisible and 36 or 0) + 32 + 10))
 
-        --// Rects \\--
+        --// Inside rects and the space they take from the content area \\--
         local R = {}
-        local InL, InR, InT, InB = 0, 0, TOPBAR_HEIGHT, BOTTOMBAR_HEIGHT
-        R.Header = Rect(0, 0, HeaderInsideW, 48)
+        local InL, InR, InT, InB = 0, 0, TopH, BOTTOMBAR_HEIGHT
+        R.Header = Rect(0, 0, HeaderTitleW, 48)
 
         if not TabsOut then
             if TabsSide == "Left" then
-                R.Tabs = Rect(0, TOPBAR_HEIGHT, EffWidth, MH - TOPBAR_HEIGHT - BOTTOMBAR_HEIGHT)
+                R.Tabs = Rect(0, TopH, EffWidth, MH - TopH - BOTTOMBAR_HEIGHT)
                 InL = EffWidth + 1
             elseif TabsSide == "Right" then
-                R.Tabs = Rect(MW - EffWidth, TOPBAR_HEIGHT, EffWidth, MH - TOPBAR_HEIGHT - BOTTOMBAR_HEIGHT)
+                R.Tabs = Rect(MW - EffWidth, TopH, EffWidth, MH - TopH - BOTTOMBAR_HEIGHT)
                 InR = EffWidth + 1
             elseif TabsSide == "Top" then
-                R.Tabs = Rect(0, TOPBAR_HEIGHT, MW, BarH)
-                InT = TOPBAR_HEIGHT + BarH + 1
+                R.Tabs = Rect(0, TopH, MW, BarH)
+                InT = TopH + BarH + 1
             else
                 R.Tabs = Rect(0, MH - BOTTOMBAR_HEIGHT - BarH, MW, BarH)
                 InB = BOTTOMBAR_HEIGHT + BarH + 1
             end
         end
 
-        local Gap = WindowInfo.LayoutOutGap
-        local Cursor = { Left = Gap, Right = Gap, Top = Gap, Bottom = Gap }
+        --// Outside groups: blocks on the same edge are merged into one panel \\--
+        local Present = {
+            Header = HeaderOut,
+            Tabs = TabsOut,
+            SubTabs = SubOut and SubActive,
+        }
+        local Groups = { Top = {}, Bottom = {}, Left = {}, Right = {} }
         for _, Name in BlockOrder do
-            local Size = Sizes[Name]
-            if not Size then
+            if Present[Name] then
+                table.insert(Groups[ZoneSide(Zones[Name])], Name)
+            end
+        end
+
+        local function SectionSize(Name, Horizontal)
+            if Name == "Header" then
+                if Horizontal then
+                    return MW, 48
+                end
+                return HeaderVW, HeaderVH
+            elseif Name == "Tabs" then
+                if Horizontal then
+                    return math.clamp(TabsContentLength(true), 90, math.max(MW, 90)), BarH
+                end
+                return OutVerticalWidth(), math.clamp(TabsContentLength(false), 90, math.max(MH, 90))
+            end
+
+            local Size = SubOutSize(ActiveTab, not Horizontal)
+            return Size.X, Size.Y
+        end
+
+        local Gap = WindowInfo.LayoutOutGap
+        local PanelRects = {}
+        for Side, Names in Groups do
+            if #Names == 0 then
                 continue
             end
 
-            local Side = ZoneSide(Zones[Name])
-            local Distance = Cursor[Side]
-            local X, Y
-            if Side == "Top" then
-                X, Y = (MW - Size.X) / 2, -Distance - Size.Y
-                Cursor.Top = Distance + Size.Y + Gap
-            elseif Side == "Bottom" then
-                X, Y = (MW - Size.X) / 2, MH + Distance
-                Cursor.Bottom = Distance + Size.Y + Gap
-            elseif Side == "Left" then
-                X, Y = -Distance - Size.X, (MH - Size.Y) / 2
-                Cursor.Left = Distance + Size.X + Gap
-            else
-                X, Y = MW + Distance, (MH - Size.Y) / 2
-                Cursor.Right = Distance + Size.X + Gap
+            local Horizontal = not SideIsVertical(Side)
+            local Width, Total = 0, #Names - 1
+            local Sections = {}
+            for _, Name in Names do
+                local W, H = SectionSize(Name, Horizontal)
+                Width = math.max(Width, W)
+                Total += H
+                table.insert(Sections, { Name = Name, H = H })
             end
 
-            R[Name] = Rect(X, Y, Size.X, Size.Y)
+            if Horizontal and table.find(Names, "Header") then
+                Width = MW
+            end
+
+            if not Horizontal and Total > MH then
+                for _, Section in Sections do
+                    if Section.Name == "Tabs" then
+                        local Extra = Total - MH
+                        local NewH = math.max(90, Section.H - Extra)
+                        Total -= Section.H - NewH
+                        Section.H = NewH
+                    end
+                end
+            end
+
+            local PX, PY
+            if Side == "Top" then
+                PX, PY = (MW - Width) / 2, -Gap - Total
+            elseif Side == "Bottom" then
+                PX, PY = (MW - Width) / 2, MH + Gap
+            elseif Side == "Left" then
+                PX, PY = -Gap - Width, (MH - Total) / 2
+            else
+                PX, PY = MW + Gap, (MH - Total) / 2
+            end
+
+            local Y = PY
+            local Dividers = {}
+            for Index, Section in Sections do
+                R[Section.Name] = Rect(PX, Y, Width, Section.H)
+                Y += Section.H
+                if Index < #Sections then
+                    table.insert(Dividers, Y - PY)
+                    Y += 1
+                end
+            end
+
+            PanelRects[Side] = { Rect = Rect(PX, PY, Width, Total), Dividers = Dividers }
         end
+
         -- inside sub tab bars live in the tab container; give them a rect so they can be grabbed and previewed
         if SubActive and not SubOut then
             local CX, CY = InL + 6, InT
@@ -13414,36 +13698,45 @@ function Library:CreateWindow(WindowInfo)
         end
         LayoutState.Rects = R
 
-        --// Content area \\--
+        --// Content area (its corners follow the window corners when nothing covers them) \\--
         Put(Container, {
             Position = UDim2.new(1, -InR, 0, InT),
             Size = UDim2.new(1, -(InL + InR), 1, -(InT + InB)),
         }, Time)
+        local TopTouch = TopH == 0
+        local Radius = Library.CornerRadius
+        SetCorners(
+            ContainerCorner,
+            (TopTouch and InT == 0 and InL == 0) and Radius or 0,
+            (TopTouch and InT == 0 and InR == 0) and Radius or 0,
+            0,
+            0,
+            Time
+        )
 
-        --// Top bar (header + search area) \\--
-        local TitleW = HeaderOut and 0 or HeaderInsideW
-        Put(RightWrapper, {
-            Size = UDim2.new(1, -(TitleW + 57 + 1) - (HeaderOut and 6 or 0), 1, -16),
-        }, Time)
-
-        LayoutState.HeaderVertical = HeaderVert
-        LayoutState.TitleAvail = HeaderOut and TitleNaturalWidth or math.max(0, HeaderInsideW - IconPart - 12)
-        HeaderList.FillDirection = HeaderVert and Enum.FillDirection.Vertical or Enum.FillDirection.Horizontal
-        ApplyTitleWidth()
-
+        --// Top bar = header block \\--
+        local HeaderTarget = HeaderOut and Blocks.Header.Fade or MainFrame
+        if TopBar.Parent ~= HeaderTarget then
+            TopBar.Parent = HeaderTarget
+        end
+        TopBar.Position = UDim2.fromOffset(0, 0)
         if HeaderOut then
-            TitleHolder.Parent = Blocks.Header.Fade
-            TitleHolder.Position = UDim2.fromScale(0, 0)
-            TitleHolder.Size = UDim2.fromScale(1, 1)
+            TopBar.Size = UDim2.fromScale(1, 1)
         else
-            TitleHolder.Parent = TopBar
-            TitleHolder.Position = UDim2.fromOffset(0, 0)
-            Put(TitleHolder, { Size = UDim2.new(0, HeaderInsideW, 1, 0) }, Time)
+            TopBar.Size = UDim2.new(1, 0, 0, 48)
+        end
+        if TopLine then
+            TopLine.Visible = not HeaderOut
         end
 
-        --// Divider \\--
+        LayoutState.TitleAvail = math.max(0, (HeaderVert and HeaderVW or HeaderTitleW) - IconPart - 12)
+        HeaderList.FillDirection = Enum.FillDirection.Horizontal
+        ApplyHeaderLayout(HeaderOut, HeaderVert, HeaderTitleW, Time)
+        ApplyTitleWidth()
+
+        --// Divider between the tabs and the content \\--
         if not TabsOut and not TabsHoriz then
-            local StartY = (TabsSide == "Left" and not HeaderOut) and 0 or TOPBAR_HEIGHT
+            local StartY = (TabsSide == "Left" and not HeaderOut) and 0 or TopH
             local X = TabsSide == "Left" and EffWidth or (MW - EffWidth - 1)
             DividerLine.Visible = true
             Put(DividerLine, {
@@ -13454,7 +13747,7 @@ function Library:CreateWindow(WindowInfo)
                 SidebarGrabber.Visible = true
             end
         elseif not TabsOut then
-            local Y = TabsSide == "Top" and (TOPBAR_HEIGHT + BarH) or (MH - BOTTOMBAR_HEIGHT - BarH - 1)
+            local Y = TabsSide == "Top" and (TopH + BarH) or (MH - BOTTOMBAR_HEIGHT - BarH - 1)
             DividerLine.Visible = true
             Put(DividerLine, {
                 Position = UDim2.fromOffset(0, Y),
@@ -13467,32 +13760,66 @@ function Library:CreateWindow(WindowInfo)
             DividerLine.Visible = false
         end
 
+        --// Merged outside panels \\--
+        for Side, Panel in PanelFrames do
+            local Info = PanelRects[Side]
+            if Info then
+                local WasPresent = Panel.Present
+                SetPanelPresence(Panel, true, Time)
+
+                local PT = WasPresent and Time or 0
+                local Placed = Info.Rect
+                Put(Panel.Holder, {
+                    Position = UDim2.fromOffset(Placed.X, Placed.Y),
+                    Size = UDim2.fromOffset(Placed.W, Placed.H),
+                }, PT)
+                SetCorners(Panel.Corner, Radius, Radius, Radius, Radius, PT)
+
+                for Index, Divider in Panel.Dividers do
+                    local DividerY = Info.Dividers[Index]
+                    if DividerY then
+                        Divider.Visible = true
+                        Put(Divider, { Position = UDim2.fromOffset(0, DividerY) }, PT)
+                    else
+                        Divider.Visible = false
+                    end
+                end
+            else
+                SetPanelPresence(Panel, false, Time)
+            end
+        end
+
         --// Blocks \\--
         for _, Name in BlockOrder do
             local Block = Blocks[Name]
-            local Zone = Zones[Name]
-            local Out = ZoneIsOut(Zone)
-            local Present
-            if Name == "Header" then
-                Present = HeaderOut
-            elseif Name == "Tabs" then
-                Present = true
-            else
-                Present = SubOut and SubActive
-            end
+            local IsPresent = Name == "Tabs" or Present[Name]
+            local WasPresent = Block.Present
+            local Placed = R[Name]
 
-            SetPresence(Name, Present, Time)
+            SetPresence(Name, IsPresent, Time)
 
-            local Placed = (Name == "Tabs" or Present) and R[Name] or nil
-            if Placed then
-                StyleBlock(Name, (not Out) and Skip ~= Name, Time)
+            if IsPresent and Placed then
+                local Mode
+                if Name == "Tabs" and not TabsOut then
+                    Mode = "inside"
+                elseif Skip == Name then
+                    Mode = "float"
+                else
+                    Mode = "group"
+                end
+
+                local RoundTL = TopTouch and (TabsSide == "Left" or TabsSide == "Top")
+                local RoundTR = TopTouch and (TabsSide == "Right" or TabsSide == "Top")
+                StyleBlock(Name, Mode, Time, RoundTL, RoundTR)
+
+                local PT = WasPresent and Time or 0
                 if Skip == Name then
                     Put(Block.Holder, { Size = UDim2.fromOffset(Placed.W, Placed.H) }, Time)
                 else
                     Put(Block.Holder, {
                         Position = UDim2.fromOffset(Placed.X, Placed.Y),
                         Size = UDim2.fromOffset(Placed.W, Placed.H),
-                    }, Time)
+                    }, PT)
                 end
             end
         end
@@ -13556,11 +13883,7 @@ function Library:CreateWindow(WindowInfo)
     end
 
     function Window:RefreshLayoutStyle()
-        for _, Name in BlockOrder do
-            if Blocks[Name].Present then
-                StyleBlock(Name, not ZoneIsOut(Zones[Name]) and Window.Dragging ~= Name, 0)
-            end
-        end
+        Window:ApplyLayout(0)
     end
 
     --// Sidebar width / compact \\--
@@ -13858,7 +14181,6 @@ function Library:CreateWindow(WindowInfo)
     end))
 
     AttachBlockDrag("Header", TitleHolder)
-    AttachBlockDrag("Header", Blocks.Header.Holder)
     AttachBlockDrag("Tabs", Blocks.Tabs.Holder)
     AttachBlockDrag("SubTabs", Blocks.SubTabs.Holder)
 
@@ -13869,19 +14191,18 @@ function Library:CreateWindow(WindowInfo)
     function Window:ShowTabInfo(Name, Description)
         CurrentTabLabel.Text = Name
         CurrentTabDescription.Text = Description or ""
-        CurrentTabDescription.Visible = typeof(Description) == "string" and Description ~= ""
+        InfoDescriptionWanted = typeof(Description) == "string" and Description ~= ""
+        CurrentTabDescription.Visible = InfoDescriptionWanted and not LayoutState.HeaderVertical
 
-        if IsDefaultSearchbarSize then
-            SearchBox.Size = UDim2.fromScale(0.5, 1)
-        end
         CurrentTabInfo.Visible = true
+        ApplySearchSize(LayoutState.HeaderVertical)
+        QueueLayout()
     end
 
     function Window:HideTabInfo()
         CurrentTabInfo.Visible = false
-        if IsDefaultSearchbarSize then
-            SearchBox.Size = UDim2.fromScale(1, 1)
-        end
+        ApplySearchSize(LayoutState.HeaderVertical)
+        QueueLayout()
     end
 
     local function CreateTab(ParentTab, ...)
