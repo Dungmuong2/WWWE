@@ -11809,6 +11809,7 @@ function Library:CreateWindow(WindowInfo)
     local RefreshWindowTitleSize
     local ApplyTitleSize
     local TopLine
+    local TopMoveIcon
     local SidebarWidth = InitialLeftWidth
     local SidebarGrabber
     local TitleNaturalWidth = 0
@@ -12318,7 +12319,7 @@ function Library:CreateWindow(WindowInfo)
         end
 
         if MoveIcon then
-            Library:CreateIcon(MoveIcon, {
+            TopMoveIcon = Library:CreateIcon(MoveIcon, {
                 AnchorPoint = Vector2.new(1, 0.5),
                 ImageColor3 = "OutlineColor",
                 Position = UDim2.new(1, -10, 0.5, 0),
@@ -12945,11 +12946,20 @@ function Library:CreateWindow(WindowInfo)
         CompactToggleIcon.Rotation = IsCompact and 90 or -90
     end
 
+    -- a vertical mouse wheel scrolls a horizontal bar sideways (Roblox only scrolls the Y axis by itself)
+    Tabs.InputChanged:Connect(function(Input: InputObject)
+        if TabsHorizontal and Input.UserInputType == Enum.UserInputType.MouseWheel then
+            local Max = math.max(Tabs.AbsoluteCanvasSize.X - Tabs.AbsoluteSize.X, 0)
+            Tabs.CanvasPosition = Vector2.new(math.clamp(Tabs.CanvasPosition.X - Input.Position.Z * 40, 0, Max), 0)
+        end
+    end)
+
     local function SetTabsOrientation(Horizontal)
         TabsHorizontal = Horizontal
         LayoutState.PendingHorizontal = nil
 
         TabsList.FillDirection = Horizontal and Enum.FillDirection.Horizontal or Enum.FillDirection.Vertical
+        TabsList.HorizontalAlignment = Horizontal and Enum.HorizontalAlignment.Center or Enum.HorizontalAlignment.Left
         Tabs.AutomaticCanvasSize = Horizontal and Enum.AutomaticSize.X or Enum.AutomaticSize.Y
         Tabs.ScrollingDirection = Horizontal and Enum.ScrollingDirection.X or Enum.ScrollingDirection.Y
         Tabs.CanvasPosition = Vector2.zero
@@ -13303,9 +13313,14 @@ function Library:CreateWindow(WindowInfo)
         end)
     end)
 
-    local function ApplyHeaderLayout(Out, Vertical, TitleW, Time)
+    local function ApplyHeaderLayout(Out, Vertical, TitleW, Time, Chip)
         LayoutState.HeaderVertical = Vertical
         local InfoVisible = CurrentTabInfo.Visible
+
+        -- while the header is being dragged only the logo and title follow the cursor (a full window-wide bar would cover everything)
+        if TopMoveIcon then
+            TopMoveIcon.Visible = not Vertical and not Chip
+        end
 
         CurrentTabDescription.Visible = InfoDescriptionWanted and not Vertical
         ApplySearchSize(Vertical)
@@ -13327,8 +13342,8 @@ function Library:CreateWindow(WindowInfo)
             RightWrapper.AnchorPoint = Vector2.zero
             RightWrapper.Position = UDim2.fromOffset(8, 52)
             RightWrapper.Size = UDim2.new(1, -16, 0, (InfoVisible and 36 or 0) + 32)
-            RightWrapper.Visible = not IsCompact
-            HeaderSearchButton.Visible = IsCompact
+            RightWrapper.Visible = not IsCompact and not Chip
+            HeaderSearchButton.Visible = IsCompact and not Chip
 
             TitleHolder.Position = UDim2.fromOffset(0, 0)
             Put(TitleHolder, { Size = UDim2.new(1, 0, 0, 48) }, Time)
@@ -13348,7 +13363,7 @@ function Library:CreateWindow(WindowInfo)
             CurrentTabInfo.Size = UDim2.fromScale(0.5, 1)
             RightWrapper.AnchorPoint = Vector2.new(1, 0.5)
             RightWrapper.Position = UDim2.new(1, -49, 0.5, 0)
-            RightWrapper.Visible = true
+            RightWrapper.Visible = not Chip
             HeaderSearchButton.Visible = false
 
             Put(RightWrapper, {
@@ -13401,10 +13416,19 @@ function Library:CreateWindow(WindowInfo)
         return Vector2.new(math.max(Total + Gaps * 8 + 12, 90), 36)
     end
 
-    local function StyleSubButton(SubTab, Vertical)
+    -- Flat: no per-button border, the active button gets a soft highlight (vertical lists and outside panels).
+    -- Pill: the library's original bordered buttons (horizontal bars inside the window).
+    local function StyleSubButton(SubTab, Vertical, Flat)
         local Button = SubTab.Button
         if not Button then
             return
+        end
+
+        SubTab.Flat = Flat
+        local ActiveSub = SubTab.ParentTab ~= nil and SubTab.ParentTab.ActiveSubTab == SubTab
+        Button.BackgroundTransparency = (Flat and not ActiveSub) and 1 or 0
+        if SubTab.Stroke then
+            SubTab.Stroke.Transparency = (Flat and not ActiveSub) and 1 or 0
         end
 
         if Vertical then
@@ -13442,8 +13466,19 @@ function Library:CreateWindow(WindowInfo)
         Tab.SubTabList.Padding = UDim.new(0, Vertical and 4 or 8)
         Bar.AutomaticCanvasSize = Vertical and Enum.AutomaticSize.Y or Enum.AutomaticSize.X
         Bar.ScrollingDirection = Vertical and Enum.ScrollingDirection.Y or Enum.ScrollingDirection.X
+        local Flat = Out or Vertical
         for _, SubTab in Tab.SubTabs do
-            StyleSubButton(SubTab, Vertical)
+            StyleSubButton(SubTab, Vertical, Flat)
+        end
+
+        if not Tab.WheelBound then
+            Tab.WheelBound = true
+            Bar.InputChanged:Connect(function(Input: InputObject)
+                if Input.UserInputType == Enum.UserInputType.MouseWheel and Bar.ScrollingDirection == Enum.ScrollingDirection.X then
+                    local Max = math.max(Bar.AbsoluteCanvasSize.X - Bar.AbsoluteSize.X, 0)
+                    Bar.CanvasPosition = Vector2.new(math.clamp(Bar.CanvasPosition.X - Input.Position.Z * 40, 0, Max), 0)
+                end
+            end)
         end
 
         if Out then
@@ -13731,7 +13766,7 @@ function Library:CreateWindow(WindowInfo)
 
         LayoutState.TitleAvail = math.max(0, (HeaderVert and HeaderVW or HeaderTitleW) - IconPart - 12)
         HeaderList.FillDirection = Enum.FillDirection.Horizontal
-        ApplyHeaderLayout(HeaderOut, HeaderVert, HeaderTitleW, Time)
+        ApplyHeaderLayout(HeaderOut, HeaderVert, HeaderTitleW, Time, Skip == "Header")
         ApplyTitleWidth()
 
         --// Divider between the tabs and the content \\--
@@ -13814,7 +13849,12 @@ function Library:CreateWindow(WindowInfo)
 
                 local PT = WasPresent and Time or 0
                 if Skip == Name then
-                    Put(Block.Holder, { Size = UDim2.fromOffset(Placed.W, Placed.H) }, Time)
+                    if Name == "Header" then
+                        -- chip: just the logo and title
+                        Put(Block.Holder, { Size = UDim2.fromOffset(HeaderFitW + 16, 48) }, Time)
+                    else
+                        Put(Block.Holder, { Size = UDim2.fromOffset(Placed.W, Placed.H) }, Time)
+                    end
                 else
                     Put(Block.Holder, {
                         Position = UDim2.fromOffset(Placed.X, Placed.Y),
@@ -14545,6 +14585,7 @@ function Library:CreateWindow(WindowInfo)
             SubTabLine = SubTabLine,
             SubTabList = SubTabList,
             ButtonLayout = SubButtonLayout,
+            Stroke = TabStroke,
             TextWidth = SubTextWidth,
             HasIcon = TabIcon ~= nil,
 
@@ -15655,6 +15696,15 @@ function Library:CreateWindow(WindowInfo)
                 end)
 
                 StrokeTween:Play()
+
+                if Tab.Flat then
+                    TweenService:Create(TabButton, Library.TweenInfo, {
+                        BackgroundTransparency = Active and 0 or 1,
+                    }):Play()
+                    TweenService:Create(TabStroke, Library.TweenInfo, {
+                        Transparency = Active and 0 or 1,
+                    }):Play()
+                end
             else
                 TweenService:Create(TabButton, Library.TweenInfo, {
                     BackgroundTransparency = Active and 0 or 1,
