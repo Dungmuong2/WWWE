@@ -12693,7 +12693,6 @@ function Library:CreateWindow(WindowInfo)
     local STACK_BUTTON_HEIGHT = 54 -- horizontal bars with labels: icon on top, label underneath
     local STACK_MIN_WIDTH = 56
     local STACK_LABEL_SIZE = 12
-    local GRIP_WIDTH = 16 -- drag grip (three dots) at the start of a horizontal tabs bar
 
     local ZoneLists = {
         Header = { "Top", "TopOut", "LeftOut", "RightOut", "BottomOut" },
@@ -12738,14 +12737,13 @@ function Library:CreateWindow(WindowInfo)
     end
 
     local LayoutState = {
+        AnimEnd = 0,
         Rects = {},
         TitleAvail = nil,
         HeaderVertical = false,
         PendingHorizontal = nil,
     }
     local TabsHorizontal = false
-    local TabsGrip
-    local TabsPadding = Tabs:FindFirstChildOfClass("UIPadding")
     local ToggleVisible = false
     local InfoDescriptionWanted = false
     local TabsList = Tabs:FindFirstChildOfClass("UIListLayout")
@@ -12945,7 +12943,7 @@ function Library:CreateWindow(WindowInfo)
             Total += Horizontal and 28 or 24
         end
 
-        return Total + math.max(Count - 1, 0) * TabButtonsStyle.Gap + TabButtonsStyle.Padding * 2 + (Horizontal and GRIP_WIDTH or 0)
+        return Total + math.max(Count - 1, 0) * TabButtonsStyle.Gap + TabButtonsStyle.Padding * 2 + 4 -- a little slack so rounding can never create a 1px scroll range
     end
 
     --// Compact toggle (shown when the tabs bar has no resizable divider) \\--
@@ -12987,14 +12985,6 @@ function Library:CreateWindow(WindowInfo)
         CompactToggleIcon.Rotation = IsCompact and 90 or -90
     end
 
-    -- a vertical mouse wheel scrolls a horizontal bar sideways (Roblox only scrolls the Y axis by itself)
-    Tabs.InputChanged:Connect(function(Input: InputObject)
-        if TabsHorizontal and Input.UserInputType == Enum.UserInputType.MouseWheel then
-            local Max = math.max(Tabs.AbsoluteCanvasSize.X - Tabs.AbsoluteSize.X, 0)
-            Tabs.CanvasPosition = Vector2.new(math.clamp(Tabs.CanvasPosition.X - Input.Position.Z * 40, 0, Max), 0)
-        end
-    end)
-
     local function SetTabsOrientation(Horizontal)
         TabsHorizontal = Horizontal
         LayoutState.PendingHorizontal = nil
@@ -13004,12 +12994,6 @@ function Library:CreateWindow(WindowInfo)
         Tabs.AutomaticCanvasSize = Horizontal and Enum.AutomaticSize.X or Enum.AutomaticSize.Y
         Tabs.ScrollingDirection = Horizontal and Enum.ScrollingDirection.X or Enum.ScrollingDirection.Y
         Tabs.CanvasPosition = Vector2.zero
-        if TabsPadding then
-            TabsPadding.PaddingLeft = UDim.new(0, TabButtonsStyle.Padding + (Horizontal and GRIP_WIDTH or 0))
-        end
-        if TabsGrip then
-            TabsGrip.Visible = Horizontal
-        end
 
         for _, Entry in Library.TabButtons do
             StyleTabEntry(Entry)
@@ -13109,48 +13093,6 @@ function Library:CreateWindow(WindowInfo)
     Tabs.Position = UDim2.fromScale(0, 0)
     Tabs.Size = UDim2.fromScale(1, 1)
     Tabs.BackgroundTransparency = 1
-
-    -- drag grip (three dots) at the start of horizontal tab bars: an obvious handle for moving the bar
-    TabsGrip = New("TextButton", {
-        AnchorPoint = Vector2.new(0, 0.5),
-        AutoButtonColor = false,
-        BackgroundTransparency = 1,
-        Position = UDim2.new(0, 3, 0.5, 0),
-        Size = UDim2.fromOffset(GRIP_WIDTH - 4, 32),
-        Text = "",
-        Visible = false,
-        ZIndex = 8,
-        Parent = Blocks.Tabs.Fade,
-    })
-    New("UIListLayout", {
-        HorizontalAlignment = Enum.HorizontalAlignment.Center,
-        Padding = UDim.new(0, 3),
-        VerticalAlignment = Enum.VerticalAlignment.Center,
-        Parent = TabsGrip,
-    })
-    local GripDots = {}
-    for Index = 1, 3 do
-        GripDots[Index] = New("Frame", {
-            BackgroundColor3 = "FontColor",
-            BackgroundTransparency = 0.7,
-            Size = UDim2.fromOffset(3, 3),
-            Parent = TabsGrip,
-        })
-        New("UICorner", {
-            CornerRadius = UDim.new(1, 0),
-            Parent = GripDots[Index],
-        })
-    end
-    TabsGrip.MouseEnter:Connect(function()
-        for _, Dot in GripDots do
-            Put(Dot, { BackgroundTransparency = 0.25 }, 0.15)
-        end
-    end)
-    TabsGrip.MouseLeave:Connect(function()
-        for _, Dot in GripDots do
-            Put(Dot, { BackgroundTransparency = 0.7 }, 0.15)
-        end
-    end)
 
     local Hint = New("Frame", {
         BackgroundColor3 = "AccentColor",
@@ -13560,16 +13502,6 @@ function Library:CreateWindow(WindowInfo)
             StyleSubButton(SubTab, Vertical, Flat)
         end
 
-        if not Tab.WheelBound then
-            Tab.WheelBound = true
-            Bar.InputChanged:Connect(function(Input: InputObject)
-                if Input.UserInputType == Enum.UserInputType.MouseWheel and Bar.ScrollingDirection == Enum.ScrollingDirection.X then
-                    local Max = math.max(Bar.AbsoluteCanvasSize.X - Bar.AbsoluteSize.X, 0)
-                    Bar.CanvasPosition = Vector2.new(math.clamp(Bar.CanvasPosition.X - Input.Position.Z * 40, 0, Max), 0)
-                end
-            end)
-        end
-
         if Out then
             Line.Visible = false
             Holder.Position = UDim2.fromOffset(0, 0)
@@ -13656,6 +13588,10 @@ function Library:CreateWindow(WindowInfo)
         end
 
         Time = Time or 0
+        if Time > 0 then
+            LayoutState.AnimEnd = os.clock() + Time
+        end
+
         local MW, MH = MainFrame.Size.X.Offset, MainFrame.Size.Y.Offset
         local EffWidth = math.clamp(SidebarWidth, 48, math.max(48, MW - WindowInfo.MinContainerWidth - 1))
         local CompactW = WindowInfo.SidebarCompactWidth
@@ -13670,6 +13606,12 @@ function Library:CreateWindow(WindowInfo)
         local SubActive = ActiveTab ~= nil and ActiveTab.HasSubTabs == true
         local BarH = HBarHeight()
         local TopH = HeaderOut and 0 or TOPBAR_HEIGHT -- the top bar is part of the header block: it leaves the window with it
+
+        -- outside bars grow until the whole content fits, limited by the screen (not by the window) so they scroll only when they truly cannot
+        local Camera = workspace.CurrentCamera
+        local ViewSize = Camera and Camera.ViewportSize or Vector2.new(1920, 1080)
+        local DPI = Library.DPIScale
+        local ScreenW, ScreenH = ViewSize.X / DPI - 16, ViewSize.Y / DPI - 16
 
         ToggleVisible = WindowInfo.EnableCompacting and (TabsOut or TabsHoriz)
 
@@ -13739,9 +13681,9 @@ function Library:CreateWindow(WindowInfo)
                 return HeaderVW, HeaderVH
             elseif Name == "Tabs" then
                 if Horizontal then
-                    return math.clamp(TabsContentLength(true), 90, math.max(MW, 90)), BarH
+                    return math.clamp(TabsContentLength(true), 90, math.max(ScreenW, 90)), BarH
                 end
-                return OutVerticalWidth(), math.clamp(TabsContentLength(false), 90, math.max(MH, 90))
+                return OutVerticalWidth(), math.clamp(TabsContentLength(false), 90, math.max(ScreenH, 90))
             end
 
             local Size = SubOutSize(ActiveTab, not Horizontal)
@@ -13766,13 +13708,13 @@ function Library:CreateWindow(WindowInfo)
             end
 
             if Horizontal and table.find(Names, "Header") then
-                Width = MW
+                Width = math.min(math.max(MW, Width), math.max(ScreenW, MW))
             end
 
-            if not Horizontal and Total > MH then
+            if not Horizontal and Total > ScreenH then
                 for _, Section in Sections do
                     if Section.Name == "Tabs" then
-                        local Extra = Total - MH
+                        local Extra = Total - ScreenH
                         local NewH = math.max(90, Section.H - Extra)
                         Total -= Section.H - NewH
                         Section.H = NewH
@@ -13789,6 +13731,20 @@ function Library:CreateWindow(WindowInfo)
                 PX, PY = -Gap - Width, (MH - Total) / 2
             else
                 PX, PY = MW + Gap, (MH - Total) / 2
+            end
+
+            -- keep the panel on screen along the edge it is docked to (only when the window position is known)
+            if MainFrame.Visible then
+                local WinPos = MainFrame.AbsolutePosition
+                if Horizontal then
+                    local AbsX = WinPos.X + PX * DPI
+                    local MaxX = ViewSize.X - Width * DPI - 8
+                    PX = (math.clamp(AbsX, 8, math.max(8, MaxX)) - WinPos.X) / DPI
+                else
+                    local AbsY = WinPos.Y + PY * DPI
+                    local MaxY = ViewSize.Y - Total * DPI - 8
+                    PY = (math.clamp(AbsY, 8, math.max(8, MaxY)) - WinPos.Y) / DPI
+                end
             end
 
             local Y = PY
@@ -13960,6 +13916,11 @@ function Library:CreateWindow(WindowInfo)
         end
     end
 
+    -- relayout without cutting a running animation short: the remaining time is reused so nothing snaps
+    function Window:ApplyLayoutSoft()
+        Window:ApplyLayout(math.max(LayoutState.AnimEnd - os.clock(), 0))
+    end
+
     local LayoutQueued = false
     local function QueueLayout()
         if LayoutQueued then
@@ -13970,13 +13931,13 @@ function Library:CreateWindow(WindowInfo)
         task.defer(function()
             LayoutQueued = false
             if not Library.Unloaded then
-                Window:ApplyLayout(0)
+                Window:ApplyLayoutSoft()
             end
         end)
     end
 
     ApplyTitleSize = function()
-        Window:ApplyLayout(0)
+        Window:ApplyLayoutSoft()
     end
 
     local function RegisterSidebarTab(Entry)
@@ -14312,7 +14273,6 @@ function Library:CreateWindow(WindowInfo)
     end))
 
     AttachBlockDrag("Header", TitleHolder)
-    AttachBlockDrag("Tabs", TabsGrip)
     AttachBlockDrag("Tabs", Blocks.Tabs.Holder)
     AttachBlockDrag("SubTabs", Blocks.SubTabs.Holder)
 
@@ -15869,7 +15829,7 @@ function Library:CreateWindow(WindowInfo)
 
             Library.ActiveTab = Tab
             if HasSubTabs then
-                Window:ApplyLayout(0)
+                Window:ApplyLayoutSoft()
             end
             FlushTabLayout(Tab)
 
@@ -15902,7 +15862,7 @@ function Library:CreateWindow(WindowInfo)
             Library.PreviousTab = Tab
             Library.ActiveTab = nil
             if HasSubTabs then
-                Window:ApplyLayout(0)
+                Window:ApplyLayoutSoft()
             end
         end
 
