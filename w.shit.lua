@@ -12690,6 +12690,10 @@ function Library:CreateWindow(WindowInfo)
     local BOTTOMBAR_HEIGHT = 21
     local TAB_BUTTON_HEIGHT = 40
     local SUBTAB_BUTTON_HEIGHT = 28
+    local STACK_BUTTON_HEIGHT = 54 -- horizontal bars with labels: icon on top, label underneath
+    local STACK_MIN_WIDTH = 56
+    local STACK_LABEL_SIZE = 12
+    local GRIP_WIDTH = 16 -- drag grip (three dots) at the start of a horizontal tabs bar
 
     local ZoneLists = {
         Header = { "Top", "TopOut", "LeftOut", "RightOut", "BottomOut" },
@@ -12740,6 +12744,8 @@ function Library:CreateWindow(WindowInfo)
         PendingHorizontal = nil,
     }
     local TabsHorizontal = false
+    local TabsGrip
+    local TabsPadding = Tabs:FindFirstChildOfClass("UIPadding")
     local ToggleVisible = false
     local InfoDescriptionWanted = false
     local TabsList = Tabs:FindFirstChildOfClass("UIListLayout")
@@ -12793,8 +12799,12 @@ function Library:CreateWindow(WindowInfo)
     end
 
     --// Sidebar tab buttons \\--
+    local function HorizontalButtonHeight()
+        return IsCompact and TAB_BUTTON_HEIGHT or STACK_BUTTON_HEIGHT
+    end
+
     local function HBarHeight()
-        return math.max(TAB_BUTTON_HEIGHT + TabButtonsStyle.Padding * 2, 44)
+        return math.max(HorizontalButtonHeight() + TabButtonsStyle.Padding * 2, 44)
     end
 
     local function EntryShowsLabel(Entry)
@@ -12802,6 +12812,11 @@ function Library:CreateWindow(WindowInfo)
     end
 
     local function EntryWidth(Entry)
+        if not IsCompact then
+            -- icon over label
+            return math.max(STACK_MIN_WIDTH, (Entry.TextWidthSmall or (Entry.TextWidth or 0) * 0.75) + 24)
+        end
+
         if EntryShowsLabel(Entry) then
             return math.max(CompactButtonWidth, 24 + (Entry.Icon and TabLabelX or 0) + (Entry.TextWidth or 0) + 2)
         end
@@ -12821,38 +12836,64 @@ function Library:CreateWindow(WindowInfo)
 
         local Icon, Label, Padding = Entry.Icon, Entry.Label, Entry.Padding
         local ShowLabel = EntryShowsLabel(Entry)
+        local Stacked = TabsHorizontal and not IsCompact
+        local IconSize = TabButtonsStyle.IconSize > 0 and TabButtonsStyle.IconSize or 22
 
-        Padding.PaddingTop = UDim.new(0, ShowLabel and 11 or 6)
-        Padding.PaddingBottom = UDim.new(0, ShowLabel and 11 or 6)
-        Padding.PaddingLeft = UDim.new(0, ShowLabel and 12 or 6)
-        Padding.PaddingRight = UDim.new(0, ShowLabel and 12 or 6)
+        if Stacked then
+            Padding.PaddingTop = UDim.new(0, 6)
+            Padding.PaddingBottom = UDim.new(0, 6)
+            Padding.PaddingLeft = UDim.new(0, 8)
+            Padding.PaddingRight = UDim.new(0, 8)
 
-        Label.Visible = ShowLabel
-        Label.Position = UDim2.fromOffset(Icon and TabLabelX or 0, 0)
-        Label.Size = UDim2.new(1, -(Icon and TabLabelX or 0), 1, 0)
+            Label.Visible = true
+            Label.TextSize = STACK_LABEL_SIZE
+            Label.TextXAlignment = Enum.TextXAlignment.Center
+            if Icon then
+                Label.Position = UDim2.fromOffset(0, IconSize + 3)
+                Label.Size = UDim2.new(1, 0, 0, 14)
 
-        if Icon then
-            local IconSize = TabButtonsStyle.IconSize
-            if IconSize > 0 then
                 Icon.SizeConstraint = Enum.SizeConstraint.RelativeXY
                 Icon.Size = UDim2.fromOffset(IconSize, IconSize)
-                if ShowLabel then
-                    Icon.AnchorPoint = Vector2.new(0, 0.5)
-                    Icon.Position = UDim2.fromScale(0, 0.5)
-                else
-                    Icon.AnchorPoint = Vector2.new(0.5, 0.5)
-                    Icon.Position = UDim2.fromScale(0.5, 0.5)
-                end
+                Icon.AnchorPoint = Vector2.new(0.5, 0)
+                Icon.Position = UDim2.fromScale(0.5, 0)
             else
-                Icon.AnchorPoint = Vector2.zero
-                Icon.Position = UDim2.fromScale(0, 0)
-                Icon.Size = UDim2.fromScale(1, 1)
-                Icon.SizeConstraint = ShowLabel and Enum.SizeConstraint.RelativeYY or Enum.SizeConstraint.RelativeXY
+                Label.Position = UDim2.fromOffset(0, 0)
+                Label.Size = UDim2.fromScale(1, 1)
+            end
+        else
+            Padding.PaddingTop = UDim.new(0, ShowLabel and 11 or 6)
+            Padding.PaddingBottom = UDim.new(0, ShowLabel and 11 or 6)
+            Padding.PaddingLeft = UDim.new(0, ShowLabel and 12 or 6)
+            Padding.PaddingRight = UDim.new(0, ShowLabel and 12 or 6)
+
+            Label.Visible = ShowLabel
+            Label.TextSize = 16
+            Label.TextXAlignment = Enum.TextXAlignment.Left
+            Label.Position = UDim2.fromOffset(Icon and TabLabelX or 0, 0)
+            Label.Size = UDim2.new(1, -(Icon and TabLabelX or 0), 1, 0)
+
+            if Icon then
+                if TabButtonsStyle.IconSize > 0 then
+                    Icon.SizeConstraint = Enum.SizeConstraint.RelativeXY
+                    Icon.Size = UDim2.fromOffset(IconSize, IconSize)
+                    if ShowLabel then
+                        Icon.AnchorPoint = Vector2.new(0, 0.5)
+                        Icon.Position = UDim2.fromScale(0, 0.5)
+                    else
+                        Icon.AnchorPoint = Vector2.new(0.5, 0.5)
+                        Icon.Position = UDim2.fromScale(0.5, 0.5)
+                    end
+                else
+                    Icon.AnchorPoint = Vector2.zero
+                    Icon.Position = UDim2.fromScale(0, 0)
+                    Icon.Size = UDim2.fromScale(1, 1)
+                    Icon.SizeConstraint = ShowLabel and Enum.SizeConstraint.RelativeYY or Enum.SizeConstraint.RelativeXY
+                end
             end
         end
 
         if TabsHorizontal then
-            Button.Size = UDim2.fromOffset(EntryWidth(Entry), TAB_BUTTON_HEIGHT)
+            Button.Size = UDim2.fromOffset(EntryWidth(Entry), HorizontalButtonHeight())
         else
             Button.Size = UDim2.new(1, 0, 0, TAB_BUTTON_HEIGHT)
         end
@@ -12904,7 +12945,7 @@ function Library:CreateWindow(WindowInfo)
             Total += Horizontal and 28 or 24
         end
 
-        return Total + math.max(Count - 1, 0) * TabButtonsStyle.Gap + TabButtonsStyle.Padding * 2
+        return Total + math.max(Count - 1, 0) * TabButtonsStyle.Gap + TabButtonsStyle.Padding * 2 + (Horizontal and GRIP_WIDTH or 0)
     end
 
     --// Compact toggle (shown when the tabs bar has no resizable divider) \\--
@@ -12942,7 +12983,7 @@ function Library:CreateWindow(WindowInfo)
 
     local function StyleCompactToggle()
         CompactToggle.Visible = ToggleVisible
-        CompactToggle.Size = TabsHorizontal and UDim2.fromOffset(28, TAB_BUTTON_HEIGHT) or UDim2.new(1, 0, 0, 24)
+        CompactToggle.Size = TabsHorizontal and UDim2.fromOffset(28, HorizontalButtonHeight()) or UDim2.new(1, 0, 0, 24)
         CompactToggleIcon.Rotation = IsCompact and 90 or -90
     end
 
@@ -12963,6 +13004,12 @@ function Library:CreateWindow(WindowInfo)
         Tabs.AutomaticCanvasSize = Horizontal and Enum.AutomaticSize.X or Enum.AutomaticSize.Y
         Tabs.ScrollingDirection = Horizontal and Enum.ScrollingDirection.X or Enum.ScrollingDirection.Y
         Tabs.CanvasPosition = Vector2.zero
+        if TabsPadding then
+            TabsPadding.PaddingLeft = UDim.new(0, TabButtonsStyle.Padding + (Horizontal and GRIP_WIDTH or 0))
+        end
+        if TabsGrip then
+            TabsGrip.Visible = Horizontal
+        end
 
         for _, Entry in Library.TabButtons do
             StyleTabEntry(Entry)
@@ -13062,6 +13109,48 @@ function Library:CreateWindow(WindowInfo)
     Tabs.Position = UDim2.fromScale(0, 0)
     Tabs.Size = UDim2.fromScale(1, 1)
     Tabs.BackgroundTransparency = 1
+
+    -- drag grip (three dots) at the start of horizontal tab bars: an obvious handle for moving the bar
+    TabsGrip = New("TextButton", {
+        AnchorPoint = Vector2.new(0, 0.5),
+        AutoButtonColor = false,
+        BackgroundTransparency = 1,
+        Position = UDim2.new(0, 3, 0.5, 0),
+        Size = UDim2.fromOffset(GRIP_WIDTH - 4, 32),
+        Text = "",
+        Visible = false,
+        ZIndex = 8,
+        Parent = Blocks.Tabs.Fade,
+    })
+    New("UIListLayout", {
+        HorizontalAlignment = Enum.HorizontalAlignment.Center,
+        Padding = UDim.new(0, 3),
+        VerticalAlignment = Enum.VerticalAlignment.Center,
+        Parent = TabsGrip,
+    })
+    local GripDots = {}
+    for Index = 1, 3 do
+        GripDots[Index] = New("Frame", {
+            BackgroundColor3 = "FontColor",
+            BackgroundTransparency = 0.7,
+            Size = UDim2.fromOffset(3, 3),
+            Parent = TabsGrip,
+        })
+        New("UICorner", {
+            CornerRadius = UDim.new(1, 0),
+            Parent = GripDots[Index],
+        })
+    end
+    TabsGrip.MouseEnter:Connect(function()
+        for _, Dot in GripDots do
+            Put(Dot, { BackgroundTransparency = 0.25 }, 0.15)
+        end
+    end)
+    TabsGrip.MouseLeave:Connect(function()
+        for _, Dot in GripDots do
+            Put(Dot, { BackgroundTransparency = 0.7 }, 0.15)
+        end
+    end)
 
     local Hint = New("Frame", {
         BackgroundColor3 = "AccentColor",
@@ -13891,7 +13980,8 @@ function Library:CreateWindow(WindowInfo)
     end
 
     local function RegisterSidebarTab(Entry)
-        Entry.TextWidth = Library:GetTextBounds(Entry.Label.Text, Library.Scheme.Font, Entry.Label.TextSize)
+        Entry.TextWidth = Library:GetTextBounds(Entry.Label.Text, Library.Scheme.Font, 16)
+        Entry.TextWidthSmall = Library:GetTextBounds(Entry.Label.Text, Library.Scheme.Font, STACK_LABEL_SIZE)
         Entry.Label.TextTruncate = Enum.TextTruncate.AtEnd
 
         AttachBlockDrag("Tabs", Entry.Button)
@@ -13904,7 +13994,8 @@ function Library:CreateWindow(WindowInfo)
     function Window:RefreshLayout()
         task.spawn(function()
             for _, Entry in Library.TabButtons do
-                Entry.TextWidth = Library:GetTextBounds(Entry.Label.Text, Library.Scheme.Font, Entry.Label.TextSize)
+                Entry.TextWidth = Library:GetTextBounds(Entry.Label.Text, Library.Scheme.Font, 16)
+                Entry.TextWidthSmall = Library:GetTextBounds(Entry.Label.Text, Library.Scheme.Font, STACK_LABEL_SIZE)
             end
 
             for _, Tab in Library.Tabs do
@@ -14221,6 +14312,7 @@ function Library:CreateWindow(WindowInfo)
     end))
 
     AttachBlockDrag("Header", TitleHolder)
+    AttachBlockDrag("Tabs", TabsGrip)
     AttachBlockDrag("Tabs", Blocks.Tabs.Holder)
     AttachBlockDrag("SubTabs", Blocks.SubTabs.Holder)
 
