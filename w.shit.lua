@@ -237,6 +237,7 @@ local Library = {
         Dropdown = false,
         KeyPicker = false,
         Layout = true,
+        TabHover = true,
     },
 
     --// States \\--
@@ -422,6 +423,11 @@ local Templates = {
         LayoutOutGap = 6,
         LayoutHeaderWidth = 220,
 
+        --// Tab hover animation \\--
+        TabHoverOffset = 4,
+        TabHoverScale = 1.06,
+        TabHoverTime = 0.2,
+
         --// Snapping \\--
         MinSidebarWidth = 128,
         SidebarCompactWidth = 48,
@@ -441,6 +447,7 @@ local Templates = {
             Dropdown = false,
             KeyPicker = false,
             Layout = true,
+            TabHover = true,
         },
 
         TabTransitionTime = 0.22,
@@ -12763,7 +12770,7 @@ function Library:CreateWindow(WindowInfo)
         return Library.Animations ~= nil and Library.Animations.Layout == true
     end
 
-    local function Put(Object, Properties, Time, Info)
+    local function Put(Object, Properties, Time, Info, Force)
         local Slot = TweenSlots[Object]
         if not Slot then
             Slot = {}
@@ -12777,7 +12784,7 @@ function Library:CreateWindow(WindowInfo)
                 Slot[Property] = nil
             end
 
-            if Time > 0 and AnimationsOn() then
+            if Time > 0 and (Force or AnimationsOn()) then
                 local Tween = TweenService:Create(
                     Object,
                     Info or TweenInfo.new(Time, Enum.EasingStyle.Quint, Enum.EasingDirection.Out),
@@ -13940,12 +13947,52 @@ function Library:CreateWindow(WindowInfo)
         Window:ApplyLayoutSoft()
     end
 
+    -- Hover: the button content slides a little (right in a vertical bar, up in a horizontal one) and grows slightly
+    local HoverMoveInfo = TweenInfo.new(0.2, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
+    local HoverGrowInfo = TweenInfo.new(0.22, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
+    local HoverLeaveInfo = TweenInfo.new(0.16, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+
+    local function BindTabHover(Entry)
+        local Holder = Entry.Holder
+        if not Holder then
+            return
+        end
+
+        Holder.AnchorPoint = Vector2.new(0.5, 0.5)
+        Holder.Position = UDim2.fromScale(0.5, 0.5)
+        Entry.HoverScale = New("UIScale", {
+            Parent = Holder,
+        })
+
+        local function SetHover(Hovering)
+            if Window.Dragging then
+                Hovering = false
+            end
+
+            local Enabled = Library.Animations ~= nil and Library.Animations.TabHover == true
+            local Shift = Hovering and WindowInfo.TabHoverOffset or 0
+            local OffsetX = TabsHorizontal and 0 or Shift
+            local OffsetY = TabsHorizontal and (Hovering and -2 or 0) or 0
+
+            Put(Holder, { Position = UDim2.new(0.5, OffsetX, 0.5, OffsetY) }, Enabled and WindowInfo.TabHoverTime or 0, Hovering and HoverMoveInfo or HoverLeaveInfo, Enabled)
+            Put(Entry.HoverScale, { Scale = Hovering and WindowInfo.TabHoverScale or 1 }, Enabled and WindowInfo.TabHoverTime or 0, Hovering and HoverGrowInfo or HoverLeaveInfo, Enabled)
+        end
+
+        Entry.Button.MouseEnter:Connect(function()
+            SetHover(true)
+        end)
+        Entry.Button.MouseLeave:Connect(function()
+            SetHover(false)
+        end)
+    end
+
     local function RegisterSidebarTab(Entry)
         Entry.TextWidth = Library:GetTextBounds(Entry.Label.Text, Library.Scheme.Font, 16)
         Entry.TextWidthSmall = Library:GetTextBounds(Entry.Label.Text, Library.Scheme.Font, STACK_LABEL_SIZE)
         Entry.Label.TextTruncate = Enum.TextTruncate.AtEnd
 
         AttachBlockDrag("Tabs", Entry.Button)
+        BindTabHover(Entry)
         table.insert(Library.TabButtons, Entry)
 
         StyleTabEntry(Entry)
