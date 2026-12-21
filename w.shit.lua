@@ -2910,7 +2910,6 @@ end
 function TrySource(URL, Label)
     local Body, Err = Fetch(URL)
     if not Body then
-        Warn("다운로드 실패 (" .. Label .. "): " .. tostring(Err))
         return nil
     end
     local Lines, Applied, Already, Failed = ApplyPatches(SplitLines(Body), Patches)
@@ -2928,9 +2927,7 @@ end
 Result = TrySource(Config.SourceURL, "main")
 
 if Result and #Result.Failed > 0 and Config.OnPatchFail == "fallback" and Config.FallbackCommit ~= "" then
-    Warn("공식 소스가 변경되어 패치 " .. #Result.Failed .. "개 실패 -> 검증된 스냅샷으로 재시도합니다")
     for _, Name in Result.Failed do
-        Warn("  실패: " .. Name)
     end
     PinnedURL = "https://raw.githubusercontent.com/deividcomsono/Obsidian/" .. Config.FallbackCommit .. "/Library.lua"
     Pinned = TrySource(PinnedURL, "pinned")
@@ -2940,29 +2937,22 @@ if Result and #Result.Failed > 0 and Config.OnPatchFail == "fallback" and Config
 end
 
 if not Result then
-    error("[ObsidianPatch] 라이브러리 다운로드에 실패했습니다 (HttpGet 지원/네트워크 확인)")
 elseif #Result.Failed > 0 then
     if Config.OnPatchFail == "error" then
-        error("[ObsidianPatch] 패치 실패: " .. table.concat(Result.Failed, ", "))
     end
-    Warn("패치 적용 실패 -> 최신 공식 바닐라로 실행합니다 (레이아웃 기능 비활성화)")
     for _, Name in Result.Failed do
-        Warn("  실패: " .. Name)
     end
     FinalSource, Mode = Result.Vanilla, "vanilla"
 else
     FinalSource, Mode = Result.Patched, "patched"
-    Log(string.format("패치 적용 완료 [%s]: 적용 %d개 / 공식에 이미 반영 %d개", Result.Label, Result.Applied, Result.Already))
 end
 
 Chunk, CompileErr = Loadstring(FinalSource, "@Obsidian.Library")
 if not Chunk then
-    error("[ObsidianPatch] 컴파일 오류: " .. tostring(CompileErr))
 end
 
 OK, Lib = pcall(Chunk)
 if not OK then
-    error("[ObsidianPatch] 실행 오류: " .. tostring(Lib))
 end
 
 Status = {
