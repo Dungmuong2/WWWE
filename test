@@ -1,97 +1,52 @@
-local Config = {
+-- Obsidian 공식 라이브러리를 받아서 필요한 부분만 고쳐 쓰는 로더
+-- 추가 기능: 레이아웃 구역 이동(Header / Tabs / SubTabs), 탭 hover, 아크릴(유리 흐림)
+Config = {
     SourceURL = "https://raw.githubusercontent.com/deividcomsono/Obsidian/main/Library.lua",
     FallbackCommit = "94394938c3130a10dd5932dcf0e261224efc6cd6",
-    OnPatchFail = "fallback",
-    Verbose = true,
 }
 
-local WarnRaw = warn or print
-local Loadstring = loadstring or load
+WarnRaw = warn or print
+Loadstring = loadstring or load
 
-local function Log(...)
-    if Config.Verbose then
-        print("[ObsidianPatch]", ...)
-    end
-end
-
-local function Warn(...)
+function Warn(...)
     WarnRaw("[ObsidianPatch]", ...)
 end
 
-local function SplitLines(Text)
-    local Lines = {}
-    local Count = 0
+function SplitLines(Text)
+    Lines = {}
     for Line in (Text .. "\n"):gmatch("([^\n]*)\n") do
-        if Line:sub(-1) == "\r" then
-            Line = Line:sub(1, -2)
-        end
-        Count = Count + 1
-        Lines[Count] = Line
+        table.insert(Lines, (Line:gsub("\r$", "")))
     end
     return Lines
 end
 
-local NormCache = {}
-local function NormLine(Line)
-    local Cached = NormCache[Line]
-    if Cached ~= nil then
-        return Cached
-    end
-    local Norm = (Line:gsub("%s+", " ")):match("^%s*(.-)%s*$") or ""
-    NormCache[Line] = Norm
-    return Norm
+function NormLine(Line)
+    return (Line:gsub("%s+", " ")):match("^%s*(.-)%s*$") or ""
 end
 
-local function BuildIndex(Lines)
-    local Norms, Map = {}, {}
-    local Count = 0
-    for i = 1, #Lines do
-        local Norm = NormLine(Lines[i])
+-- 빈 줄과 들여쓰기 차이는 무시하고 비교한다
+function BuildIndex(Source)
+    Norms, Map = {}, {}
+    for i = 1, #Source do
+        Norm = NormLine(Source[i])
         if Norm ~= "" then
-            Count = Count + 1
-            Norms[Count] = Norm
-            Map[Count] = i
+            table.insert(Norms, Norm)
+            table.insert(Map, i)
         end
     end
     return Norms, Map
 end
 
-local function ToNormSeq(Text)
-    local Seq = {}
-    local Count = 0
-    for Line in (Text .. "\n"):gmatch("([^\n]*)\n") do
-        local Norm = NormLine(Line)
-        if Norm ~= "" then
-            Count = Count + 1
-            Seq[Count] = Norm
-        end
-    end
-    return Seq
+function ToNormSeq(Text)
+    return (BuildIndex(SplitLines(Text)))
 end
 
-local function TrimEdgeNewlines(Text)
-    if Text:sub(1, 1) == "\n" then
-        Text = Text:sub(2)
-    end
-    if Text:sub(-1) == "\n" then
-        Text = Text:sub(1, -2)
-    end
-    return Text
-end
-
-local function FindSequence(Norms, Seq, From)
-    local Count = #Seq
-    if Count == 0 then
-        return nil
-    end
-    local First = Seq[1]
-    local Limit = #Norms - Count + 1
-    local i = From or 1
-    while i <= Limit do
-        if Norms[i] == First then
-            local Matched = true
-            for j = 2, Count do
-                if Norms[i + j - 1] ~= Seq[j] then
+function FindSequence(Haystack, Seq, From)
+    for i = From or 1, #Haystack - #Seq + 1 do
+        if Haystack[i] == Seq[1] then
+            Matched = true
+            for j = 2, #Seq do
+                if Haystack[i + j - 1] ~= Seq[j] then
                     Matched = false
                     break
                 end
@@ -100,117 +55,69 @@ local function FindSequence(Norms, Seq, From)
                 return i
             end
         end
-        i = i + 1
     end
     return nil
 end
 
-local function Splice(Lines, From, To, Insert)
-    local Out = {}
-    local n = 0
-    for i = 1, From - 1 do
-        n = n + 1
-        Out[n] = Lines[i]
-    end
-    for i = 1, #Insert do
-        n = n + 1
-        Out[n] = Insert[i]
-    end
-    for i = To + 1, #Lines do
-        n = n + 1
-        Out[n] = Lines[i]
-    end
+function Splice(Source, From, To, Insert)
+    Out = table.move(Source, 1, From - 1, 1, {})
+    table.move(Insert, 1, #Insert, #Out + 1, Out)
+    table.move(Source, To + 1, #Source, #Out + 1, Out)
     return Out
 end
 
-local function ApplyPatches(Lines, PatchList)
-    local Applied, Already = 0, 0
-    local Failed = {}
-    local Norms, Map = BuildIndex(Lines)
-
-    for _, Patch in PatchList do
-        local Anchor = ToNormSeq(Patch.Find)
-
-        if Patch.Mode == "insert_after" then
-            local InsertNorm = ToNormSeq(Patch.Insert)
-            local AlreadySeq = {}
-            for i = 1, #Anchor do
-                AlreadySeq[i] = Anchor[i]
-            end
-            for i = 1, #InsertNorm do
-                AlreadySeq[#Anchor + i] = InsertNorm[i]
-            end
-
-            if FindSequence(Norms, AlreadySeq) then
-                Already = Already + 1
+function ApplyPatches(Source, PatchList)
+    Failed = {}
+    Current = Source
+    for _, Patch in ipairs(PatchList) do
+        Anchor = ToNormSeq(Patch.Find)
+        Replacement = ToNormSeq(Patch.Replace)
+        Haystack, LineMap = BuildIndex(Current)
+        if not FindSequence(Haystack, Replacement) then
+            Pos = FindSequence(Haystack, Anchor)
+            if not Pos or FindSequence(Haystack, Anchor, Pos + 1) then
+                table.insert(Failed, Patch.Name)
             else
-                local Positions = {}
-                local Pos = FindSequence(Norms, Anchor)
-                while Pos do
-                    Positions[#Positions + 1] = Pos
-                    Pos = FindSequence(Norms, Anchor, Pos + #Anchor)
-                end
-
-                if #Positions == 0 then
-                    Failed[#Failed + 1] = Patch.Name .. " (anchor not found)"
-                else
-                    local InsertLines = SplitLines(TrimEdgeNewlines(Patch.Insert))
-                    for k = #Positions, 1, -1 do
-                        local LineIdx = Map[Positions[k] + #Anchor - 1]
-                        local Indent = Lines[LineIdx]:match("^%s*")
-                        local WithIndent = {}
-                        for j = 1, #InsertLines do
-                            WithIndent[j] = Indent .. InsertLines[j]
-                        end
-                        Lines = Splice(Lines, LineIdx + 1, LineIdx, WithIndent)
-                    end
-                    Applied = Applied + 1
-                    Norms, Map = BuildIndex(Lines)
-                end
-            end
-        else
-            local ReplSeq = ToNormSeq(Patch.Replace)
-            if FindSequence(Norms, ReplSeq) then
-                Already = Already + 1
-            else
-                local Pos = FindSequence(Norms, Anchor)
-                if not Pos then
-                    Failed[#Failed + 1] = Patch.Name .. " (anchor not found)"
-                elseif FindSequence(Norms, Anchor, Pos + #Anchor) then
-                    Failed[#Failed + 1] = Patch.Name .. " (anchor ambiguous)"
-                else
-                    local From = Map[Pos]
-                    local To = Map[Pos + #Anchor - 1]
-                    Lines = Splice(Lines, From, To, SplitLines(TrimEdgeNewlines(Patch.Replace)))
-                    Applied = Applied + 1
-                    Norms, Map = BuildIndex(Lines)
-                end
+                FromLine = LineMap[Pos]
+                ToLine = LineMap[Pos + #Anchor - 1]
+                Current = Splice(Current, FromLine, ToLine, SplitLines((Patch.Replace:gsub("\n$", ""))))
             end
         end
     end
-
-    return Lines, Applied, Already, Failed
+    return Current, Failed
 end
 
-local Patches = {
+Patches = {
     {
-        Name = "Animations: Layout / TabHover flags",
-        Mode = "insert_after",
+        Name = "patch 1 (CustomImageManager.DownloadAsset)",
         Find = [==[
-ColorPicker = false,
+        Groupbox = false,
+        Dropdown = false,
+        KeyPicker = false,
+        ColorPicker = false,
+    },
+
+    --// States \\--
 ]==],
-        Insert = [==[
-Layout = true,
-TabHover = true,
-Acrylic = true,
+        Replace = [==[
+        Groupbox = false,
+        Dropdown = false,
+        KeyPicker = false,
+        Layout = true,
+        TabHover = true,
+        ColorPicker = false,
+    },
+
+    --// States \\--
 ]==],
     },
     {
-        Name = "Window defaults: Layout Zones + Acrylic options",
+        Name = "patch 2 (CustomImageManager.DownloadAsset)",
         Find = [==[
         DisableCompactingSnap = false,
         SidebarCompacted = false,
         MinContainerWidth = 256,
+
         --// Snapping \\--
         MinSidebarWidth = 128,
         SidebarCompactWidth = 48,
@@ -235,21 +142,27 @@ Acrylic = true,
         TabHoverScale = 1.06,
         TabHoverTime = 0.2,
 
-        --// Acrylic Glass \\--
-        Acrylic = false,
-        AcrylicColor = Color3.fromRGB(15, 15, 20),
-        AcrylicTransparency = 0.92,
-        AcrylicBlurStrength = 1.2,
-        AcrylicInset = 6,
-
         --// Snapping \\--
         MinSidebarWidth = 128,
         SidebarCompactWidth = 48,
 ]==],
     },
     {
-        Name = "TabButtonsStyle: IconSize",
+        Name = "patch 3 (CustomImageManager.DownloadAsset)",
         Find = [==[
+            Groupbox = false,
+            Dropdown = false,
+            KeyPicker = false,
+            ColorPicker = false,
+        },
+
+        TabTransitionTime = 0.22,
+        TabSwipeOffset = 26,
+        TabSwipeFrom = "bottom",
+        TabButtonsStyle = {
+            Gap = 0,
+            Padding = 0,
+            CornerRadius = 0,
             Indicator = false,
             IndicatorWidth = 2,
             IndicatorHeight = 20,
@@ -258,6 +171,21 @@ Acrylic = true,
     Groupbox = {
 ]==],
         Replace = [==[
+            Groupbox = false,
+            Dropdown = false,
+            KeyPicker = false,
+            Layout = true,
+            TabHover = true,
+            ColorPicker = false,
+        },
+
+        TabTransitionTime = 0.22,
+        TabSwipeOffset = 26,
+        TabSwipeFrom = "bottom",
+        TabButtonsStyle = {
+            Gap = 0,
+            Padding = 0,
+            CornerRadius = 0,
             Indicator = false,
             IndicatorWidth = 2,
             IndicatorHeight = 20,
@@ -268,11 +196,12 @@ Acrylic = true,
 ]==],
     },
     {
-        Name = "Font change -> RefreshLayout",
+        Name = "patch 4 (Library:SetFont)",
         Find = [==[
             Label.Parent:Resize()
         end
     end
+
     if Library.Window and Library.Window.RefreshTitleSize then
         Library.Window:RefreshTitleSize()
     end
@@ -292,11 +221,12 @@ end
 ]==],
     },
     {
-        Name = "CreateWindow: layout + acrylic upvalues",
+        Name = "patch 5 (Library:CreateWindow)",
         Find = [==[
     local IsCompact = WindowInfo.SidebarCompacted
     local LastExpandedWidth = InitialLeftWidth
     local RefreshWindowTitleSize
+
     do
         local KeybindFrame, KeybindContainer, _, KeybindDivider, KeybindLabelPadding = Library:AddDraggableMenu("Keybinds")
         KeybindFrame.AnchorPoint = Vector2.new(0, 0.5)
@@ -311,8 +241,6 @@ end
     local SidebarWidth = InitialLeftWidth
     local SidebarGrabber
     local TitleNaturalWidth = 0
-    local AcrylicGlassPart = nil
-    local AcrylicRenderStep = nil
 
     do
         local KeybindFrame, KeybindContainer, _, KeybindDivider, KeybindLabelPadding = Library:AddDraggableMenu("Keybinds")
@@ -320,7 +248,7 @@ end
 ]==],
     },
     {
-        Name = "CreateWindow: TopLine capture",
+        Name = "patch 6 (KeybindMenu:Destroy)",
         Find = [==[
             })
         )
@@ -341,10 +269,11 @@ end
 ]==],
     },
     {
-        Name = "CreateWindow: TitleHolder -> TextButton",
+        Name = "patch 7 (KeybindMenu:Destroy)",
         Find = [==[
         })
         Library:MakeDraggable(MainFrame, TopBar, false, true, WindowSnapConfig)
+
         --// Title \\--
         TitleHolder = New("Frame", {
             BackgroundTransparency = 1,
@@ -370,20 +299,23 @@ end
 ]==],
     },
     {
-        Name = "CreateWindow: title natural width",
+        Name = "patch 8 (KeybindMenu:Destroy)",
         Find = [==[
             Parent = TitleHolder,
         })
+
         RefreshWindowTitleSize = function()
             local IconWidth = 0
             if WindowIcon and WindowIcon.Visible then
                 IconWidth = WindowIcon.Size.X.Offset + 6
             end
+
             local MaxWidth = math.max(0, (TitleHolder.AbsoluteSize.X / Library.DPIScale) - IconWidth - 12)
             local NaturalWidth = Library:GetTextBounds(WindowTitle.Text, Library.Scheme.Font, WindowTitle.TextSize)
             WindowTitle.Size = UDim2.new(0, math.min(NaturalWidth, MaxWidth), 1, 0)
         end
         RefreshWindowTitleSize()
+
         --// Top Right Bar \\--
 ]==],
         Replace = [==[
@@ -405,10 +337,11 @@ end
 ]==],
     },
     {
-        Name = "CreateWindow: TopMoveIcon capture",
+        Name = "patch 9 (KeybindMenu:Destroy)",
         Find = [==[
             })
         end
+
         if MoveIcon then
             Library:CreateIcon(MoveIcon, {
                 AnchorPoint = Vector2.new(1, 0.5),
@@ -427,7 +360,7 @@ end
 ]==],
     },
     {
-        Name = "Corner change -> RefreshLayoutStyle",
+        Name = "patch 10 (Window:SetCornerRadius)",
         Find = [==[
         if ResizeButton then
             ResizeButton.Position = UDim2.new(1, -Radius / 4, 0, 0)
@@ -449,24 +382,28 @@ end
 ]==],
     },
     {
-        Name = "Layout engine (zones / drag / hover / panels)",
+        Name = "patch 11 (Window:SetAnimations)",
         Find = [==[
             Library.TabSwipeFrom = TabSwipeFrom
         end
     end
+
     local function ApplyCompact()
         IsCompact = Window:GetSidebarWidth() == WindowInfo.SidebarCompactWidth
         if WindowInfo.DisableCompactingSnap then
             IsCompact = Window:GetSidebarWidth() <= WindowInfo.CompactWidthActivation
         end
+
         WindowTitle.Visible = not IsCompact
         if not WindowInfo.Icon then
             WindowIcon.Visible = IsCompact
         end
+
         for _, Button in Library.TabButtons do
             if not Button.Icon then
                 continue
             end
+
             Button.Label.Visible = not IsCompact
             Button.Padding.PaddingBottom = UDim.new(0, IsCompact and 6 or 11)
             Button.Padding.PaddingLeft = UDim.new(0, IsCompact and 6 or 12)
@@ -475,46 +412,57 @@ end
             Button.Icon.SizeConstraint = IsCompact and Enum.SizeConstraint.RelativeXY or Enum.SizeConstraint.RelativeYY
         end
     end
+
     function Window:IsSidebarCompacted()
         return IsCompact
     end
+
     function Window:SetCompact(State)
         Window:SetSidebarWidth(State and WindowInfo.SidebarCompactWidth or LastExpandedWidth)
     end
+
     function Window:GetSidebarWidth()
         return Tabs.Size.X.Offset
     end
+
     function Window:SetSidebarWidth(Width)
         Width = math.clamp(Width, 48, MainFrame.Size.X.Offset - WindowInfo.MinContainerWidth - 1)
+
         DividerLine.Position = UDim2.fromOffset(Width, 0)
+
         TitleHolder.Size = UDim2.new(0, Width, 1, 0)
         RightWrapper.Size = UDim2.new(1, -Width - 57 - 1, 1, -16)
         Tabs.Size = UDim2.new(0, Width, 1, -70)
         Container.Size = UDim2.new(1, -Width - 1, 1, -70)
+
         if WindowInfo.EnableCompacting then
             ApplyCompact()
         end
-    
+
         RefreshWindowTitleSize()
         if not IsCompact then
             LastExpandedWidth = Width
         end
     end
+
     function Window:ShowTabInfo(Name, Description)
         CurrentTabLabel.Text = Name
         CurrentTabDescription.Text = Description or ""
         CurrentTabDescription.Visible = typeof(Description) == "string" and Description ~= ""
+
         if IsDefaultSearchbarSize then
             SearchBox.Size = UDim2.fromScale(0.5, 1)
         end
         CurrentTabInfo.Visible = true
     end
+
     function Window:HideTabInfo()
         CurrentTabInfo.Visible = false
         if IsDefaultSearchbarSize then
             SearchBox.Size = UDim2.fromScale(1, 1)
         end
     end
+
     local function CreateTab(ParentTab, ...)
         local Name = nil
 ]==],
@@ -2061,7 +2009,7 @@ end
         local Block = Blocks[Info.Name]
         if Block.Holder.Visible then
             Block.Holder.ZIndex = 30
-            StyleBlock(Info.Name, "float", 0.15)
+            StyleBlock(Info.Name, false, 0.15)
         end
 
         HintShow(Placed)
@@ -2180,11 +2128,13 @@ end
 ]==],
     },
     {
-        Name = "SubTab: layout upvalues",
+        Name = "patch 12 (CreateTab)",
         Find = [==[
         local TabRight
+
         local SubTabBar
         local SubTabHolder
+
         Icon = Library:GetCustomIcon(Icon)
         if ParentTab then
             TabButton = New("TextButton", {
@@ -2205,7 +2155,7 @@ end
 ]==],
     },
     {
-        Name = "SubTab: SubButtonLayout capture",
+        Name = "patch 13 (CreateTab)",
         Find = [==[
                 PaddingRight = UDim.new(0, 8),
                 Parent = TabButton,
@@ -2226,7 +2176,7 @@ end
 ]==],
     },
     {
-        Name = "SubTab: text width + drag attach",
+        Name = "patch 14 (CreateTab)",
         Find = [==[
                 TextTransparency = 0.5,
                 Parent = TabButton,
@@ -2247,37 +2197,14 @@ end
 ]==],
     },
     {
-        Name = "SubTab: RegisterSidebarTab",
+        Name = "patch 15 (CreateTab)",
         Find = [==[
-                Parent = TabButton,
-            })
-            local ButtonPadding = New("UIPadding", {
-                PaddingBottom = UDim.new(0, IsCompact and 6 or 11),
-                PaddingLeft = UDim.new(0, IsCompact and 6 or 12),
-                PaddingRight = UDim.new(0, IsCompact and 6 or 12),
-                PaddingTop = UDim.new(0, IsCompact and 6 or 11),
-                Parent = ButtonHolder,
-            })
-            TabLabel = New("TextLabel", {
-                BackgroundTransparency = 1,
-                Position = UDim2.fromOffset(30, 0),
-                Size = UDim2.new(1, -30, 1, 0),
-                Text = Name,
-                TextSize = 16,
-                TextTransparency = 0.5,
-                TextXAlignment = Enum.TextXAlignment.Left,
-                Visible = not IsCompact,
-                Parent = ButtonHolder,
-            })
-            if Icon then
-                TabIcon = Library:CreateIcon(Icon, {
-                    ImageColor3 = Icon.Custom and "WhiteColor" or "AccentColor",
-                    ImageTransparency = 0.5,
                     Size = UDim2.fromScale(1, 1),
                     SizeConstraint = IsCompact and Enum.SizeConstraint.RelativeXY or Enum.SizeConstraint.RelativeYY,
                     Parent = ButtonHolder,
                 })
             end
+
             table.insert(Library.TabButtons, {
                 Label = TabLabel,
                 Padding = ButtonPadding,
@@ -2286,31 +2213,6 @@ end
         end
 ]==],
         Replace = [==[
-                Parent = TabButton,
-            })
-            local ButtonPadding = New("UIPadding", {
-                PaddingBottom = UDim.new(0, IsCompact and 6 or 11),
-                PaddingLeft = UDim.new(0, IsCompact and 6 or 12),
-                PaddingRight = UDim.new(0, IsCompact and 6 or 12),
-                PaddingTop = UDim.new(0, IsCompact and 6 or 11),
-                Parent = ButtonHolder,
-            })
-            TabLabel = New("TextLabel", {
-                BackgroundTransparency = 1,
-                Position = UDim2.fromOffset(30, 0),
-                Size = UDim2.new(1, -30, 1, 0),
-                Text = Name,
-                TextSize = 16,
-                TextTransparency = 0.5,
-                TextXAlignment = Enum.TextXAlignment.Left,
-                Visible = not IsCompact,
-                Parent = ButtonHolder,
-            })
-
-            if Icon then
-                TabIcon = Library:CreateIcon(Icon, {
-                    ImageColor3 = Icon.Custom and "WhiteColor" or "AccentColor",
-                    ImageTransparency = 0.5,
                     Size = UDim2.fromScale(1, 1),
                     SizeConstraint = IsCompact and Enum.SizeConstraint.RelativeXY or Enum.SizeConstraint.RelativeYY,
                     Parent = ButtonHolder,
@@ -2329,7 +2231,7 @@ end
 ]==],
     },
     {
-        Name = "CreateTab: SubTabList capture",
+        Name = "patch 16 (CreateTab)",
         Find = [==[
                 Size = UDim2.new(1, -4, 0, 30),
                 Parent = TabContainer,
@@ -2338,6 +2240,20 @@ end
                 FillDirection = Enum.FillDirection.Horizontal,
                 Padding = UDim.new(0, 8),
                 SortOrder = Enum.SortOrder.LayoutOrder,
+                Parent = SubTabBar,
+            })
+            New("UIPadding", {
+                PaddingBottom = UDim.new(0, 3),
+                PaddingLeft = UDim.new(0, 1),
+                PaddingRight = UDim.new(0, 1),
+                PaddingTop = UDim.new(0, 3),
+                Parent = SubTabBar,
+            })
+
+            Library:MakeLine(TabContainer, {
+                Position = UDim2.fromOffset(-6, 40),
+                Size = UDim2.new(1, 12, 0, 1),
+            })
 ]==],
         Replace = [==[
                 Size = UDim2.new(1, -4, 0, 30),
@@ -2347,20 +2263,12 @@ end
                 FillDirection = Enum.FillDirection.Horizontal,
                 Padding = UDim.new(0, 8),
                 SortOrder = Enum.SortOrder.LayoutOrder,
-]==],
-    },
-    {
-        Name = "CreateTab: SubTabLine capture",
-        Find = [==[
-                PaddingTop = UDim.new(0, 3),
                 Parent = SubTabBar,
             })
-            Library:MakeLine(TabContainer, {
-                Position = UDim2.fromOffset(-6, 40),
-                Size = UDim2.new(1, 12, 0, 1),
-            })
-]==],
-        Replace = [==[
+            New("UIPadding", {
+                PaddingBottom = UDim.new(0, 3),
+                PaddingLeft = UDim.new(0, 1),
+                PaddingRight = UDim.new(0, 1),
                 PaddingTop = UDim.new(0, 3),
                 Parent = SubTabBar,
             })
@@ -2372,11 +2280,12 @@ end
 ]==],
     },
     {
-        Name = "CreateTab: subtab entry fields",
+        Name = "patch 17 (CreateTab)",
         Find = [==[
             HasSubTabs = HasSubTabs,
             SubTabBar = SubTabBar,
             SubTabHolder = SubTabHolder,
+
             SubTabs = {},
             SubTabCount = 0,
             ActiveSubTab = nil,
@@ -2398,31 +2307,11 @@ end
 ]==],
     },
     {
-        Name = "SubTab rich title (upstreamed)",
-        Find = [==[
-        function Tab:UpdateTabInfo()
-            local SubTab = Tab.ActiveSubTab
-            if SubTab then
-                local Title = string.format('%s / **%s** ', Name, SubTab.Name)
-                Window:ShowTabInfo(Title, SubTab.Description or Description)
-            elseif Description then
-                Window:ShowTabInfo(Name, Description)
-]==],
-        Replace = [==[
-        function Tab:UpdateTabInfo()
-            local SubTab = Tab.ActiveSubTab
-            if SubTab then
-                local Title = string.format('<font transparency="0.5">%s /</font> <b>%s</b>', Name, SubTab.Name)
-                Window:ShowTabInfo(Title, SubTab.Description or Description)
-            elseif Description then
-                Window:ShowTabInfo(Name, Description)
-]==],
-    },
-    {
-        Name = "SubTab flat style tweens",
+        Name = "patch 18 (SetButtonActive)",
         Find = [==[
                     TabStroke.Color = Library.Registry[TabStroke].Color()
                 end)
+
                 StrokeTween:Play()
             else
                 TweenService:Create(TabButton, Library.TweenInfo, {
@@ -2448,12 +2337,14 @@ end
 ]==],
     },
     {
-        Name = "Tab.Show: ApplyLayoutSoft",
+        Name = "patch 19 (Tab:Show)",
         Find = [==[
             SetButtonActive(true)
             Tab:UpdateTabInfo()
+
             Library.ActiveTab = Tab
             FlushTabLayout(Tab)
+
             Library:PlayTabAnimation(Tab, true)
             Tab:RefreshSides()
 ]==],
@@ -2472,14 +2363,17 @@ end
 ]==],
     },
     {
-        Name = "Tab.Hide / SetVisible: layout refresh",
+        Name = "patch 20 (Tab:Hide)",
         Find = [==[
             Window:HideTabInfo()
+
             Library.PreviousTab = Tab
             Library.ActiveTab = nil
         end
+
         function Tab:SetVisible(Visible: boolean)
             TabButton.Visible = Visible
+
             if Visible or not IsActive() then
                 return
             end
@@ -2504,16 +2398,19 @@ end
 ]==],
     },
     {
-        Name = "CreateTab click: JustDragged guard",
+        Name = "patch 21 (Tab:Destroy)",
         Find = [==[
             Tab:Hover(false)
         end)
         TabButton.MouseButton1Click:Connect(function()
             Tab:Show()
         end)
+
         Library.Tabs[TabKey] = Tab
+
         return Tab
     end
+
     function Window:AddTab(...)
 ]==],
         Replace = [==[
@@ -2537,47 +2434,8 @@ end
 ]==],
     },
     {
-        Name = "AddTab: RegisterSidebarTab (scrolling)",
+        Name = "patch 22 (Window:AddKeyTab)",
         Find = [==[
-            if TabButtonsStyle.Indicator then
-                TabIndicator = New("Frame", {
-                    AnchorPoint = Vector2.new(1, 0.5),
-                    BackgroundColor3 = "AccentColor",
-                    BackgroundTransparency = 1,
-                    Position = UDim2.new(0, -2, 0.5, 0),
-                    Size = UDim2.fromOffset(TabButtonsStyle.IndicatorWidth, TabButtonsStyle.IndicatorHeight),
-                    Parent = TabButton,
-                })
-                New("UICorner", {
-                    CornerRadius = UDim.new(1, 0),
-                    Parent = TabIndicator,
-                })
-            end
-            local ButtonHolder = New("Frame", {
-                BackgroundTransparency = 1,
-                Size = UDim2.fromScale(1, 1),
-                Parent = TabButton,
-            })
-            local ButtonPadding = New("UIPadding", {
-                PaddingBottom = UDim.new(0, IsCompact and 6 or 11),
-                PaddingLeft = UDim.new(0, IsCompact and 6 or 12),
-                PaddingRight = UDim.new(0, IsCompact and 6 or 12),
-                PaddingTop = UDim.new(0, IsCompact and 6 or 11),
-                Parent = ButtonHolder,
-            })
-            TabLabel = New("TextLabel", {
-                BackgroundTransparency = 1,
-                Position = UDim2.fromOffset(30, 0),
-                Size = UDim2.new(1, -30, 1, 0),
-                Text = Name,
-                TextSize = 16,
-                TextTransparency = 0.5,
-                TextXAlignment = Enum.TextXAlignment.Left,
-                Visible = not IsCompact,
-                Parent = ButtonHolder,
-            })
-            if Icon then
-                TabIcon = Library:CreateIcon(Icon, {
                     ImageColor3 = Icon.Custom and "WhiteColor" or "AccentColor",
                     ImageTransparency = 0.5,
                     Size = UDim2.fromScale(1, 1),
@@ -2585,58 +2443,18 @@ end
                     Parent = ButtonHolder,
                 })
             end
+
             table.insert(Library.TabButtons, {
                 Label = TabLabel,
                 Padding = ButtonPadding,
                 Icon = TabIcon,
             })
+
             --// Tab Container \\--
             TabContainer = New("ScrollingFrame", {
+                AutomaticCanvasSize = Enum.AutomaticSize.Y,
 ]==],
         Replace = [==[
-            if TabButtonsStyle.Indicator then
-                TabIndicator = New("Frame", {
-                    AnchorPoint = Vector2.new(1, 0.5),
-                    BackgroundColor3 = "AccentColor",
-                    BackgroundTransparency = 1,
-                    Position = UDim2.new(0, -2, 0.5, 0),
-                    Size = UDim2.fromOffset(TabButtonsStyle.IndicatorWidth, TabButtonsStyle.IndicatorHeight),
-                    Parent = TabButton,
-                })
-
-                New("UICorner", {
-                    CornerRadius = UDim.new(1, 0),
-                    Parent = TabIndicator,
-                })
-            end
-
-            local ButtonHolder = New("Frame", {
-                BackgroundTransparency = 1,
-                Size = UDim2.fromScale(1, 1),
-                Parent = TabButton,
-            })
-            local ButtonPadding = New("UIPadding", {
-                PaddingBottom = UDim.new(0, IsCompact and 6 or 11),
-                PaddingLeft = UDim.new(0, IsCompact and 6 or 12),
-                PaddingRight = UDim.new(0, IsCompact and 6 or 12),
-                PaddingTop = UDim.new(0, IsCompact and 6 or 11),
-                Parent = ButtonHolder,
-            })
-
-            TabLabel = New("TextLabel", {
-                BackgroundTransparency = 1,
-                Position = UDim2.fromOffset(30, 0),
-                Size = UDim2.new(1, -30, 1, 0),
-                Text = Name,
-                TextSize = 16,
-                TextTransparency = 0.5,
-                TextXAlignment = Enum.TextXAlignment.Left,
-                Visible = not IsCompact,
-                Parent = ButtonHolder,
-            })
-
-            if Icon then
-                TabIcon = Library:CreateIcon(Icon, {
                     ImageColor3 = Icon.Custom and "WhiteColor" or "AccentColor",
                     ImageTransparency = 0.5,
                     Size = UDim2.fromScale(1, 1),
@@ -2656,17 +2474,20 @@ end
 
             --// Tab Container \\--
             TabContainer = New("ScrollingFrame", {
+                AutomaticCanvasSize = Enum.AutomaticSize.Y,
 ]==],
     },
     {
-        Name = "AddTab click: JustDragged guard (scrolling)",
+        Name = "patch 23 (Tab:SetTooltip)",
         Find = [==[
         TabButton.MouseLeave:Connect(function()
             Tab:Hover(false)
         end)
         TabButton.MouseButton1Click:Connect(Tab.Show)
+
         Tab.Container = TabContainer
         setmetatable(Tab, BaseGroupbox)
+
         Library.Tabs[Name] = Tab
 ]==],
         Replace = [==[
@@ -2688,47 +2509,8 @@ end
 ]==],
     },
     {
-        Name = "AddTab: RegisterSidebarTab (plain)",
+        Name = "patch 24 (Window:AddCustomTab)",
         Find = [==[
-            if TabButtonsStyle.Indicator then
-                TabIndicator = New("Frame", {
-                    AnchorPoint = Vector2.new(1, 0.5),
-                    BackgroundColor3 = "AccentColor",
-                    BackgroundTransparency = 1,
-                    Position = UDim2.new(0, -2, 0.5, 0),
-                    Size = UDim2.fromOffset(TabButtonsStyle.IndicatorWidth, TabButtonsStyle.IndicatorHeight),
-                    Parent = TabButton,
-                })
-                New("UICorner", {
-                    CornerRadius = UDim.new(1, 0),
-                    Parent = TabIndicator,
-                })
-            end
-            local ButtonHolder = New("Frame", {
-                BackgroundTransparency = 1,
-                Size = UDim2.fromScale(1, 1),
-                Parent = TabButton,
-            })
-            local ButtonPadding = New("UIPadding", {
-                PaddingBottom = UDim.new(0, IsCompact and 6 or 11),
-                PaddingLeft = UDim.new(0, IsCompact and 6 or 12),
-                PaddingRight = UDim.new(0, IsCompact and 6 or 12),
-                PaddingTop = UDim.new(0, IsCompact and 6 or 11),
-                Parent = ButtonHolder,
-            })
-            TabLabel = New("TextLabel", {
-                BackgroundTransparency = 1,
-                Position = UDim2.fromOffset(30, 0),
-                Size = UDim2.new(1, -30, 1, 0),
-                Text = Name,
-                TextSize = 16,
-                TextTransparency = 0.5,
-                TextXAlignment = Enum.TextXAlignment.Left,
-                Visible = not IsCompact,
-                Parent = ButtonHolder,
-            })
-            if Icon then
-                TabIcon = Library:CreateIcon(Icon, {
                     ImageColor3 = Icon.Custom and "WhiteColor" or "AccentColor",
                     ImageTransparency = 0.5,
                     Size = UDim2.fromScale(1, 1),
@@ -2736,58 +2518,18 @@ end
                     Parent = ButtonHolder,
                 })
             end
+
             table.insert(Library.TabButtons, {
                 Label = TabLabel,
                 Padding = ButtonPadding,
                 Icon = TabIcon,
             })
+
             --// Tab Container \\--
             TabContainer = New("Frame", {
+                BackgroundTransparency = 1,
 ]==],
         Replace = [==[
-            if TabButtonsStyle.Indicator then
-                TabIndicator = New("Frame", {
-                    AnchorPoint = Vector2.new(1, 0.5),
-                    BackgroundColor3 = "AccentColor",
-                    BackgroundTransparency = 1,
-                    Position = UDim2.new(0, -2, 0.5, 0),
-                    Size = UDim2.fromOffset(TabButtonsStyle.IndicatorWidth, TabButtonsStyle.IndicatorHeight),
-                    Parent = TabButton,
-                })
-
-                New("UICorner", {
-                    CornerRadius = UDim.new(1, 0),
-                    Parent = TabIndicator,
-                })
-            end
-
-            local ButtonHolder = New("Frame", {
-                BackgroundTransparency = 1,
-                Size = UDim2.fromScale(1, 1),
-                Parent = TabButton,
-            })
-            local ButtonPadding = New("UIPadding", {
-                PaddingBottom = UDim.new(0, IsCompact and 6 or 11),
-                PaddingLeft = UDim.new(0, IsCompact and 6 or 12),
-                PaddingRight = UDim.new(0, IsCompact and 6 or 12),
-                PaddingTop = UDim.new(0, IsCompact and 6 or 11),
-                Parent = ButtonHolder,
-            })
-
-            TabLabel = New("TextLabel", {
-                BackgroundTransparency = 1,
-                Position = UDim2.fromOffset(30, 0),
-                Size = UDim2.new(1, -30, 1, 0),
-                Text = Name,
-                TextSize = 16,
-                TextTransparency = 0.5,
-                TextXAlignment = Enum.TextXAlignment.Left,
-                Visible = not IsCompact,
-                Parent = ButtonHolder,
-            })
-
-            if Icon then
-                TabIcon = Library:CreateIcon(Icon, {
                     ImageColor3 = Icon.Custom and "WhiteColor" or "AccentColor",
                     ImageTransparency = 0.5,
                     Size = UDim2.fromScale(1, 1),
@@ -2807,16 +2549,19 @@ end
 
             --// Tab Container \\--
             TabContainer = New("Frame", {
+                BackgroundTransparency = 1,
 ]==],
     },
     {
-        Name = "AddTab click: JustDragged guard (plain)",
+        Name = "patch 25 (Tab:Destroy)",
         Find = [==[
         table.insert(Tab.Connections, TabButton.MouseLeave:Connect(function()
             Tab:Hover(false)
         end))
         table.insert(Tab.Connections, TabButton.MouseButton1Click:Connect(Tab.Show))
+
         Library.Tabs[Name] = Tab
+
         return TabContainer, Tab
     end
 ]==],
@@ -2839,11 +2584,12 @@ end
 ]==],
     },
     {
-        Name = "Resize: SidebarGrabber upvalue",
+        Name = "patch 26 (Library:Toggle)",
         Find = [==[
         local StartPos, StartWidth
         local Dragging = false
         local Changed
+
         local SidebarGrabber = New("TextButton", {
             AnchorPoint = Vector2.new(0.5, 0),
             BackgroundTransparency = 1,
@@ -2861,12 +2607,14 @@ end
 ]==],
     },
     {
-        Name = "Resize: delta flip for right zone",
+        Name = "patch 27 (Library:Toggle)",
         Find = [==[
             end
+
             if Dragging and IsHoverInput(Input) then
                 local Delta = Input.Position - StartPos
                 local Width = StartWidth + Delta.X
+
                 if WindowInfo.DisableCompactingSnap then
                     Window:SetSidebarWidth(Width)
                     return
@@ -2884,13 +2632,16 @@ end
 ]==],
     },
     {
-        Name = "CreateWindow: initial ApplyLayout + Acrylic",
+        Name = "patch 28 (Library:Toggle)",
         Find = [==[
     end))
+
     Window.MainFrame = MainFrame
     Library.Window = Window
+
     return Window
 end
+
 function Library:CreateLoading(LoadingInfo)
 ]==],
         Replace = [==[
@@ -2901,93 +2652,6 @@ function Library:CreateLoading(LoadingInfo)
 
     Window:ApplyLayout(0)
 
-    --// Acrylic Glass \\--
-    if WindowInfo.Acrylic then
-        local LightingService = game:GetService("Lighting")
-        local RunServiceLocal = game:GetService("RunService")
-        local Cam = workspace.CurrentCamera
-        local DEPTH = 1
-
-        local Blur = LightingService:FindFirstChild("ObsidianAcrylicBlur")
-        if not Blur then
-            Blur = Instance.new("DepthOfFieldEffect")
-            Blur.Name = "ObsidianAcrylicBlur"
-            Blur.Parent = LightingService
-        end
-        Blur.FarIntensity = WindowInfo.AcrylicBlurStrength or 1.2
-        Blur.NearIntensity = 0
-        Blur.FocusDistance = DEPTH
-        Blur.InFocusRadius = 0.5
-
-        for _, Old in ipairs(Cam:GetChildren()) do
-            if Old.Name == "ObsidianGlass" then
-                Old:Destroy()
-            end
-        end
-        pcall(function()
-            RunServiceLocal:UnbindFromRenderStep("ObsidianAcrylic")
-        end)
-
-        AcrylicGlassPart = Instance.new("Part")
-        AcrylicGlassPart.Name = "ObsidianGlass"
-        AcrylicGlassPart.Anchored = true
-        AcrylicGlassPart.CanCollide = false
-        AcrylicGlassPart.CanQuery = false
-        AcrylicGlassPart.CanTouch = false
-        AcrylicGlassPart.CastShadow = false
-        AcrylicGlassPart.Material = Enum.Material.Glass
-        AcrylicGlassPart.Color = WindowInfo.AcrylicColor or Color3.fromRGB(15, 15, 20)
-        AcrylicGlassPart.Transparency = WindowInfo.AcrylicTransparency or 0.92
-        AcrylicGlassPart.Parent = Cam
-
-        AcrylicRenderStep = "ObsidianAcrylic"
-
-        local function ScreenToWorld(X, Y)
-            local Ray_ = Cam:ScreenPointToRay(X, Y)
-            return Ray_.Origin + Ray_.Direction * (DEPTH / Ray_.Direction:Dot(Cam.CFrame.LookVector))
-        end
-
-        RunServiceLocal:BindToRenderStep(AcrylicRenderStep, Enum.RenderPriority.Camera.Value + 1, function()
-            if Library.Unloaded or not MainFrame or not MainFrame.Parent then
-                pcall(function()
-                    RunServiceLocal:UnbindFromRenderStep(AcrylicRenderStep)
-                end)
-                if AcrylicGlassPart then
-                    AcrylicGlassPart:Destroy()
-                    AcrylicGlassPart = nil
-                end
-                local B = LightingService:FindFirstChild("ObsidianAcrylicBlur")
-                if B then
-                    B:Destroy()
-                end
-                return
-            end
-
-            local Hidden = not Library.Toggled or not MainFrame.Visible
-            Blur.Enabled = not Hidden
-            if Hidden then
-                return
-            end
-
-            local Pos = MainFrame.AbsolutePosition
-            local Size = MainFrame.AbsoluteSize
-            if Size.X < 10 or Size.Y < 10 then
-                return
-            end
-
-            local Inset = WindowInfo.AcrylicInset or 6
-            local TopLeft = Pos + Vector2.new(Inset, Inset)
-            local BottomRight = Pos + Size - Vector2.new(Inset, Inset)
-            local Middle = (TopLeft + BottomRight) / 2
-
-            local PartWidth = (ScreenToWorld(BottomRight.X, Middle.Y) - ScreenToWorld(TopLeft.X, Middle.Y)).Magnitude
-            local PartHeight = (ScreenToWorld(Middle.X, BottomRight.Y) - ScreenToWorld(Middle.X, TopLeft.Y)).Magnitude
-
-            AcrylicGlassPart.Size = Vector3.new(PartWidth, PartHeight, 0.001)
-            AcrylicGlassPart.CFrame = Cam.CFrame.Rotation + ScreenToWorld(Middle.X, Middle.Y)
-        end)
-    end
-
     return Window
 end
 
@@ -2996,80 +2660,283 @@ function Library:CreateLoading(LoadingInfo)
     },
 }
 
-local function Fetch(URL)
-    local Success, Body = pcall(game.HttpGet, game, URL)
-    if Success and type(Body) == "string" and #Body > 1000 then
-        return Body
-    end
-    return nil, tostring(Body)
-end
+----------------------------------------------------------------------
+-- 아크릴: 카메라 바로 앞의 얇은 Glass 파트 + 근거리 DepthOfField 로 창 뒤를 흐리게 한다.
+-- 라이브러리의 테마 레지스트리를 보고 배경 면만 반투명하게 만든다. (버튼, 토글 등은 그대로)
+----------------------------------------------------------------------
+Lighting = game:GetService("Lighting")
+RunService = game:GetService("RunService")
 
-local function TrySource(URL, Label)
-    local Body, Err = Fetch(URL)
-    if not Body then
-        Warn("Fetch failed:", Label, Err)
+Acrylic = {
+    Name = "ObsidianAcrylic",
+    Enabled = false,
+    Alpha = 0.3, -- 창 배경 투명도
+    CardAlpha = 0.45, -- 그룹박스 투명도
+    Depth = 1, -- 카메라에서 유리 파트까지 거리
+    Blur = nil,
+    Parts = {},
+    Originals = {},
+    Conns = {},
+    Disabled = {},
+}
+
+-- 이 객체를 얼마나 투명하게 할지. nil 이면 건드리지 않는다
+function AcrylicTarget(Lib, Window, Object)
+    if Object == Window.MainFrame or Object.Name:match("^Panel") then
+        return Acrylic.Alpha
+    end
+    if not (Object:IsA("Frame") or Object:IsA("ScrollingFrame")) then
         return nil
     end
-    local Lines, Applied, Already, Failed = ApplyPatches(SplitLines(Body), Patches)
+    AcrylicEntry = Lib.Registry[Object]
+    AcrylicColor = AcrylicEntry and AcrylicEntry.BackgroundColor3
+    if AcrylicColor ~= "BackgroundColor" and type(AcrylicColor) ~= "function" then
+        return nil
+    end
+    -- 창 전체를 덮는 면은 완전히 비워서 창 배경 한 겹만 보이게 한다
+    if Object == Lib.WindowContainer or Object:IsA("ScrollingFrame") then
+        return 1
+    end
+    if Object.Name:match("^Block") then
+        return Acrylic.Alpha
+    end
+    return Acrylic.CardAlpha
+end
+
+function AcrylicBind(Object, Target)
+    Acrylic.Originals[Object] = Object.BackgroundTransparency
+    Acrylic.Conns[Object] = Object:GetPropertyChangedSignal("BackgroundTransparency"):Connect(function()
+        -- 라이브러리가 투명도를 다시 바꾸면 그 값을 원래 값으로 기억하고 다시 맞춘다
+        if Object.BackgroundTransparency ~= Target then
+            Acrylic.Originals[Object] = Object.BackgroundTransparency
+            if Object.BackgroundTransparency < Target then
+                Object.BackgroundTransparency = Target
+            end
+        end
+    end)
+    if Object.BackgroundTransparency < Target then
+        Object.BackgroundTransparency = Target
+    end
+end
+
+function AcrylicApply(Lib, Window, Object)
+    if not Acrylic.Enabled or Acrylic.Conns[Object] or not Object:IsA("GuiObject") then
+        return
+    end
+    AcrylicWanted = AcrylicTarget(Lib, Window, Object)
+    if AcrylicWanted then
+        AcrylicBind(Object, AcrylicWanted)
+    end
+end
+
+function AcrylicToWorld(Camera, X, Y, FullViewport)
+    AcrylicRay = FullViewport and Camera:ViewportPointToRay(X, Y) or Camera:ScreenPointToRay(X, Y)
+    return AcrylicRay.Origin + AcrylicRay.Direction * (Acrylic.Depth / AcrylicRay.Direction:Dot(Camera.CFrame.LookVector))
+end
+
+-- 흐림이 필요한 면: 창, 창 밖으로 나간 패널, 끌고 있는 블록
+function AcrylicSurfaces(Window)
+    AcrylicList = { Window.MainFrame }
+    AcrylicMain = Window.MainFrame
+    for _, Child in ipairs(AcrylicMain:GetChildren()) do
+        if Child:IsA("GuiObject") and Child.Visible then
+            if Child.Name:match("^Panel") then
+                table.insert(AcrylicList, Child)
+            elseif Child.Name:match("^Block") and Child.BackgroundTransparency < 1 then
+                AcrylicCenter = Child.AbsolutePosition + Child.AbsoluteSize / 2 - AcrylicMain.AbsolutePosition
+                if AcrylicCenter.X < 0 or AcrylicCenter.Y < 0 or AcrylicCenter.X > AcrylicMain.AbsoluteSize.X or AcrylicCenter.Y > AcrylicMain.AbsoluteSize.Y then
+                    table.insert(AcrylicList, Child)
+                end
+            end
+        end
+    end
+    return AcrylicList
+end
+
+function AcrylicPart(Surface)
+    if not Acrylic.Parts[Surface] then
+        AcrylicNew = Instance.new("Part")
+        AcrylicNew.Name = Acrylic.Name
+        AcrylicNew.Anchored = true
+        AcrylicNew.CanCollide = false
+        AcrylicNew.CanQuery = false
+        AcrylicNew.CanTouch = false
+        AcrylicNew.CastShadow = false
+        AcrylicNew.Material = Enum.Material.Glass
+        AcrylicNew.Transparency = 0.98
+        Acrylic.Parts[Surface] = AcrylicNew
+    end
+    return Acrylic.Parts[Surface]
+end
+
+-- 흐림 효과 켜기/끄기 (게임에 있던 DepthOfField 는 잠시 끄고 나중에 되돌린다)
+function AcrylicShowBlur(Show)
+    if Show == (Acrylic.Blur.Parent ~= nil) then
+        return
+    end
+    if Show then
+        for _, Parent in ipairs({ Lighting, workspace.CurrentCamera }) do
+            for _, Effect in ipairs(Parent:GetChildren()) do
+                if Effect:IsA("DepthOfFieldEffect") and Effect.Enabled then
+                    Effect.Enabled = false
+                    table.insert(Acrylic.Disabled, Effect)
+                end
+            end
+        end
+        Acrylic.Blur.Parent = Lighting
+    else
+        Acrylic.Blur.Parent = nil
+        for _, Effect in ipairs(Acrylic.Disabled) do
+            Effect.Enabled = true
+        end
+        table.clear(Acrylic.Disabled)
+    end
+end
+
+function AcrylicUpdate(Lib, Window)
+    AcrylicActive = Acrylic.Enabled and Lib.Toggled and Window.MainFrame.Visible
+    AcrylicShowBlur(AcrylicActive and true or false)
+
+    AcrylicCamera = workspace.CurrentCamera
+    AcrylicWantedList = AcrylicActive and AcrylicSurfaces(Window) or {}
+    -- 둥근 모서리 밖으로 사각형이 튀어나오지 않게 안쪽으로 줄인다
+    AcrylicInset = math.ceil((Lib.CornerRadius or 0) * 0.3) + 1
+    AcrylicFull = Lib.ScreenGui and Lib.ScreenGui.IgnoreGuiInset
+    AcrylicUsed = {}
+
+    for _, Surface in ipairs(AcrylicWantedList) do
+        AcrylicMin = Surface.AbsolutePosition + Vector2.new(AcrylicInset, AcrylicInset)
+        AcrylicMax = Surface.AbsolutePosition + Surface.AbsoluteSize - Vector2.new(AcrylicInset, AcrylicInset)
+        AcrylicMid = (AcrylicMin + AcrylicMax) / 2
+        AcrylicWidth = (AcrylicToWorld(AcrylicCamera, AcrylicMax.X, AcrylicMid.Y, AcrylicFull) - AcrylicToWorld(AcrylicCamera, AcrylicMin.X, AcrylicMid.Y, AcrylicFull)).Magnitude
+        AcrylicHeight = (AcrylicToWorld(AcrylicCamera, AcrylicMid.X, AcrylicMax.Y, AcrylicFull) - AcrylicToWorld(AcrylicCamera, AcrylicMid.X, AcrylicMin.Y, AcrylicFull)).Magnitude
+
+        AcrylicGlass = AcrylicPart(Surface)
+        AcrylicGlass.Color = Lib.Scheme.BackgroundColor
+        AcrylicGlass.Size = Vector3.new(AcrylicWidth, AcrylicHeight, 0.001)
+        AcrylicGlass.CFrame = AcrylicCamera.CFrame.Rotation + AcrylicToWorld(AcrylicCamera, AcrylicMid.X, AcrylicMid.Y, AcrylicFull)
+        AcrylicGlass.Parent = AcrylicCamera
+        AcrylicUsed[Surface] = true
+    end
+
+    for Surface, Glass in pairs(Acrylic.Parts) do
+        if not AcrylicUsed[Surface] then
+            Glass.Parent = nil
+        end
+    end
+end
+
+function AcrylicSet(Lib, Window, Enabled)
+    Acrylic.Enabled = Enabled and true or false
+    if Acrylic.Enabled then
+        AcrylicApply(Lib, Window, Window.MainFrame)
+        for _, Object in ipairs(Window.MainFrame:GetDescendants()) do
+            AcrylicApply(Lib, Window, Object)
+        end
+        return
+    end
+
+    for Object, Connection in pairs(Acrylic.Conns) do
+        Connection:Disconnect()
+        if Object.Parent then
+            Object.BackgroundTransparency = Acrylic.Originals[Object]
+        end
+    end
+    table.clear(Acrylic.Conns)
+    table.clear(Acrylic.Originals)
+    AcrylicShowBlur(false)
+    for _, Glass in pairs(Acrylic.Parts) do
+        Glass:Destroy()
+    end
+    table.clear(Acrylic.Parts)
+end
+
+function AcrylicAttach(Lib, Window, WindowInfo)
+    Acrylic.Alpha = WindowInfo.AcrylicTransparency or Acrylic.Alpha
+
+    Acrylic.Blur = Instance.new("DepthOfFieldEffect")
+    Acrylic.Blur.Name = Acrylic.Name
+    Acrylic.Blur.FarIntensity = 0
+    Acrylic.Blur.NearIntensity = 1
+    Acrylic.Blur.FocusDistance = 51.6
+    Acrylic.Blur.InFocusRadius = 50
+
+    function Window:SetAcrylic(Enabled)
+        AcrylicSet(Lib, Window, Enabled)
+    end
+
+    function Window:IsAcrylic()
+        return Acrylic.Enabled
+    end
+
+    Lib:GiveSignal(Window.MainFrame.DescendantAdded:Connect(function(Object)
+        task.defer(AcrylicApply, Lib, Window, Object)
+    end))
+
+    RunService:BindToRenderStep(Acrylic.Name, Enum.RenderPriority.Camera.Value + 1, function()
+        AcrylicUpdate(Lib, Window)
+    end)
+
+    Lib:OnUnload(function()
+        RunService:UnbindFromRenderStep(Acrylic.Name)
+        AcrylicSet(Lib, Window, false)
+    end)
+
+    AcrylicSet(Lib, Window, WindowInfo.Acrylic == true)
+end
+
+function InstallAcrylic(Lib)
+    AcrylicCreateWindow = Lib.CreateWindow
+    Lib.CreateWindow = function(self, WindowInfo)
+        if type(WindowInfo) ~= "table" then
+            WindowInfo = {}
+        end
+        AcrylicWindow = AcrylicCreateWindow(self, WindowInfo)
+        AcrylicOk, AcrylicError = pcall(AcrylicAttach, self, AcrylicWindow, WindowInfo)
+        if not AcrylicOk then
+            Warn("아크릴을 켜지 못했습니다:", AcrylicError)
+        end
+        return AcrylicWindow
+    end
+end
+
+function TrySource(URL)
+    Success, Body = pcall(game.HttpGet, game, URL)
+    if not Success or type(Body) ~= "string" or #Body < 1000 then
+        return nil
+    end
+    PatchedLines, FailedList = ApplyPatches(SplitLines(Body), Patches)
     return {
-        Label = Label,
-        URL = URL,
         Vanilla = Body,
-        Patched = table.concat(Lines, "\n"),
-        Applied = Applied,
-        Already = Already,
-        Failed = Failed,
+        Patched = table.concat(PatchedLines, "\n"),
+        Failed = FailedList,
     }
 end
 
-local Result = TrySource(Config.SourceURL, "main")
+Result = TrySource(Config.SourceURL)
 
-if Result and #Result.Failed > 0 and Config.OnPatchFail == "fallback" and Config.FallbackCommit ~= "" then
-    for _, Name in ipairs(Result.Failed) do
-        Warn("Patch failed:", Name)
-    end
-    local PinnedURL = "https://raw.githubusercontent.com/deividcomsono/Obsidian/" .. Config.FallbackCommit .. "/Library.lua"
-    local Pinned = TrySource(PinnedURL, "pinned")
+-- 최신본에 패치가 안 맞으면 패치가 맞았던 버전을 대신 받는다
+if not Result or #Result.Failed > 0 then
+    Pinned = TrySource("https://raw.githubusercontent.com/deividcomsono/Obsidian/" .. Config.FallbackCommit .. "/Library.lua")
     if Pinned and #Pinned.Failed == 0 then
         Result = Pinned
     end
 end
 
-local FinalSource, Mode
 if not Result then
-    error("Failed to fetch Obsidian Library")
-elseif #Result.Failed > 0 then
-    if Config.OnPatchFail == "error" then
-        error("Patch failed: " .. table.concat(Result.Failed, ", "))
-    end
-    for _, Name in ipairs(Result.Failed) do
-        Warn("Patch failed:", Name)
-    end
-    FinalSource, Mode = Result.Vanilla, "vanilla"
-else
-    FinalSource, Mode = Result.Patched, "patched"
+    error("[ObsidianPatch] 라이브러리를 내려받지 못했습니다.")
 end
 
-local Chunk, CompileErr = Loadstring(FinalSource, "@Obsidian.Library")
+Chunk = nil
+if #Result.Failed == 0 then
+    Chunk = Loadstring(Result.Patched, "@Obsidian.Library")
+end
 if not Chunk then
-    error("Compile error: " .. tostring(CompileErr))
+    Warn("패치를 적용하지 못해 원본 라이브러리를 사용합니다. 실패:", table.concat(Result.Failed, ", "))
+    Chunk = Loadstring(Result.Vanilla, "@Obsidian.Library")
 end
 
-local OK, Lib = pcall(Chunk)
-if not OK then
-    error("Runtime error: " .. tostring(Lib))
-end
-
-local Status = {
-    Source = Result.Label,
-    Mode = Mode,
-    URL = Result.URL,
-    Applied = Result.Applied,
-    Already = Result.Already,
-    Failed = Result.Failed,
-}
-if getgenv then
-    getgenv().ObsidianLayoutPatch = Status
-end
+Lib = Chunk()
+InstallAcrylic(Lib)
 
 return Lib
