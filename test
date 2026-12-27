@@ -2873,9 +2873,43 @@ function AcrylicAttach(Lib, Window, WindowInfo)
         task.defer(AcrylicApply, Lib, Window, Object)
     end))
 
-    RunService:BindToRenderStep(Acrylic.Name, Enum.RenderPriority.Camera.Value + 1, function()
-        AcrylicUpdate(Lib, Window)
-    end)
+  local LastCamera = nil
+local LastCFrame = nil
+local LastFOV = nil
+local LastViewport = nil
+local LastPosition = nil
+local LastSize = nil
+
+RunService:BindToRenderStep(Acrylic.Name, Enum.RenderPriority.Camera.Value + 1, function()
+    local Camera = workspace.CurrentCamera
+    if not Camera then
+        return
+    end
+
+    local CFrameNow = Camera.CFrame
+    local FOVNow = Camera.FieldOfView
+    local ViewportNow = Camera.ViewportSize
+    local PositionNow = Window.MainFrame.AbsolutePosition
+    local SizeNow = Window.MainFrame.AbsoluteSize
+
+    if Camera == LastCamera
+        and CFrameNow == LastCFrame
+        and FOVNow == LastFOV
+        and ViewportNow == LastViewport
+        and PositionNow == LastPosition
+        and SizeNow == LastSize then
+        return
+    end
+
+    LastCamera = Camera
+    LastCFrame = CFrameNow
+    LastFOV = FOVNow
+    LastViewport = ViewportNow
+    LastPosition = PositionNow
+    LastSize = SizeNow
+
+    AcrylicUpdate(Lib, Window)
+end)
 
     Lib:OnUnload(function()
         RunService:UnbindFromRenderStep(Acrylic.Name)
